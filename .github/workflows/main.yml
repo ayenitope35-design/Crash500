@@ -32,5 +32,5 @@ jobs:
         env:
           DERIV_APP_ID: ${{ secrets.DERIV_APP_ID }}
           DERIV_TOKEN: ${{ secrets.DERIV_TOKEN }}
-        run: python -u signal_bot.py
+        run: python -u Sigal_bot.py
         
