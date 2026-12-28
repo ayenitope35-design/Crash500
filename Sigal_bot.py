@@ -1,204 +1,123 @@
 
-import os
-import json
-import time
-import websocket
+import os, json, requests, websocket
 from collections import deque
 
-# CRASH 500 DEMO TRADING BOT
-
-APP_ID = os.getenv("DERIV_APP_ID")
-TOKEN = os.getenv("DERIV_TOKEN")
-
+APP_ID = os.environ["DERIV_APP_ID"]
+TOKEN = os.environ["DERIV_API_TOKEN"]
 SYMBOL = "CRASH500"
 STAKE = 0.35
+DURATION = 5
+MAX_TRADES = 5
 FAST_EMA = 9
 SLOW_EMA = 21
-DURATION = 5
-
-MAX_TRADES = 5
 COOLDOWN_TICKS = 10
+BASE = "https://api.derivws.com"
+HEADERS = {"Authorization": f"Bearer {TOKEN}", "Deriv-App-ID": APP_ID, "Content-Type": "application/json"}
+prices = deque(maxlen=300)
+req_id = 0
 
-URL = f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}"
-
-prices = deque(maxlen=200)
-trade_count = 0
-tick_count = 0
-last_trade_tick = -COOLDOWN_TICKS
-
-request_id = 0
-
-
-def send_request(ws, data):
-    global request_id
-
-    request_id += 1
-    data["req_id"] = request_id
-    ws.send(json.dumps(data))
-
-    ws.settimeout(20)
-
-    while True:
-        response = json.loads(ws.recv())
-
-        if response.get("req_id") == request_id:
-            if "error" in response:
-                raise Exception(response["error"]["message"])
-            return response
-
-
-def calculate_ema(values, period):
-    multiplier = 2 / (period + 1)
+def ema(values, period):
+    k = 2 / (period + 1)
     result = values[0]
-
-    for price in values[1:]:
-        result = (price * multiplier) + (
-            result * (1 - multiplier)
-        )
-
+    for v in values[1:]:
+        result = v * k + result * (1 - k)
     return result
 
+def send_req(ws, payload):
+    global req_id
+    req_id += 1
+    payload["req_id"] = req_id
+    ws.send(json.dumps(payload))
+    while True:
+        msg = json.loads(ws.recv())
+        if msg.get("req_id") != req_id:
+            continue
+        if "error" in msg:
+            raise Exception(msg["error"].get("message", msg["error"]))
+        return msg
 
 def place_trade(ws, direction):
-    contract = send_request(ws, {
-        "proposal": 1,
-        "amount": STAKE,
-        "basis": "stake",
-        "contract_type": direction,
-        "currency": "USD",
-        "duration": DURATION,
-        "duration_unit": "t",
-        "symbol": SYMBOL
+    proposal = send_req(ws, {
+        "proposal": 1, "amount": STAKE, "basis": "stake",
+        "contract_type": direction, "currency": "USD",
+        "duration": DURATION, "duration_unit": "t",
+        "underlying_symbol": SYMBOL,
     })
-
-    proposal = contract["proposal"]
-
-    result = send_request(ws, {
-        "buy": proposal["id"],
-        "price": proposal["ask_price"]
-    })
-
-    print(
-        "TRADE PLACED:",
-        direction,
-        "Stake: $",
-        STAKE,
-        "Contract:",
-        result["buy"]["contract_id"]
-    )
-
+    p = proposal["proposal"]
+    print("Proposal:", p.get("display_value"), "Payout:", p.get("payout"))
+    buy = send_req(ws, {"buy": p["id"], "price": STAKE})
+    print("BOUGHT:", buy["buy"].get("contract_id"), buy["buy"].get("longcode"))
 
 def main():
-    global trade_count, tick_count, last_trade_tick
+    print("Getting demo account...")
+    r = requests.get(f"{BASE}/trading/v1/options/accounts", headers=HEADERS, timeout=20)
+    print("Accounts status:", r.status_code)
+    if not r.ok:
+        raise Exception(r.text)
+    accounts = r.json().get("data", [])
+    demo = None
+    for a in accounts:
+        print("Account:", a.get("account_id") or a.get("id"), a.get("account_type"), a.get("currency"))
+        if str(a.get("account_type", "")).lower() == "demo":
+            demo = a
+    if not demo:
+        raise Exception("No demo account found")
+    account_id = demo.get("account_id") or demo.get("id")
 
-    if not TOKEN or not APP_ID:
-        raise Exception("Missing Deriv API token or App ID.")
+    r = requests.post(f"{BASE}/trading/v1/options/accounts/{account_id}/otp", headers=HEADERS, timeout=20)
+    if not r.ok:
+        raise Exception(r.text)
+    ws_url = r.json()["data"]["url"]
+    print("Connecting to Deriv demo...")
+    ws = websocket.create_connection(ws_url, timeout=20)
+    print("CONNECTED. DEMO CONFIRMED.")
 
-    print("Connecting to Deriv...")
-
-    ws = websocket.create_connection(URL, timeout=20)
-
-    auth = send_request(ws, {
-        "authorize": TOKEN
-    })
-
-    account = auth["authorize"]
-
-    if not account.get("is_virtual"):
-        raise Exception(
-            "STOPPED: This is not a confirmed demo account. "
-            "Use a Deriv demo API token."
-        )
-
-    if account.get("currency") != "USD":
-        raise Exception("This bot is configured for USD accounts.")
-
-    print("DEMO ACCOUNT CONFIRMED.")
-    print("Loading Crash 500 prices...")
-
-    history = send_request(ws, {
-        "ticks_history": SYMBOL,
-        "count": 100,
-        "end": "latest",
-        "style": "ticks"
-    })
-
+    history = send_req(ws, {"ticks_history": SYMBOL, "count": 100, "end": "latest", "style": "ticks"})
     for price in history["history"]["prices"]:
         prices.append(float(price))
+    print("Price history loaded:", len(prices))
 
-    print("Price history loaded.")
-    print("Starting EMA 9/21 strategy...")
-
-    ws.send(json.dumps({
-        "ticks": SYMBOL,
-        "subscribe": 1
-    }))
-
+    ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
     ws.settimeout(None)
+    trades = 0
+    tick_count = 0
+    last_trade_tick = -999
 
-    while trade_count < MAX_TRADES:
-        message = json.loads(ws.recv())
-
-        if "error" in message:
-            print("Deriv error:", message["error"]["message"])
+    while trades < MAX_TRADES:
+        msg = json.loads(ws.recv())
+        if "error" in msg:
+            print("Deriv error:", msg["error"].get("message"))
             continue
-
-        tick = message.get("tick")
-
+        tick = msg.get("tick")
         if not tick:
             continue
-
         prices.append(float(tick["quote"]))
         tick_count += 1
-
         if len(prices) < SLOW_EMA + 2:
             continue
-
         values = list(prices)
-
-        fast_now = calculate_ema(values, FAST_EMA)
-        slow_now = calculate_ema(values, SLOW_EMA)
-
-        fast_before = calculate_ema(
-            values[:-1], FAST_EMA
-        )
-        slow_before = calculate_ema(
-            values[:-1], SLOW_EMA
-        )
-
+        fast_now, slow_now = ema(values, FAST_EMA), ema(values, SLOW_EMA)
+        fast_before, slow_before = ema(values[:-1], FAST_EMA), ema(values[:-1], SLOW_EMA)
         if tick_count - last_trade_tick < COOLDOWN_TICKS:
             continue
-
         direction = None
-
         if fast_before <= slow_before and fast_now > slow_now:
             direction = "CALL"
-
         elif fast_before >= slow_before and fast_now < slow_now:
             direction = "PUT"
-
         if direction:
             print("Signal detected:", direction)
-
             try:
                 place_trade(ws, direction)
-                trade_count += 1
+                trades += 1
+                last_trade_tick = tick_count
+                print("Trades completed:", trades, "/", MAX_TRADES)
+            except Exception as e:
+                print("Trade failed:", e)
                 last_trade_tick = tick_count
 
-                print(
-                    "Trades completed:",
-                    trade_count,
-                    "/",
-                    MAX_TRADES
-                )
-
-            except Exception as error:
-                print("Trade failed:", error)
-
     print("SESSION LIMIT REACHED.")
-    print("Bot stopped after 5 trades.")
     ws.close()
-
 
 if __name__ == "__main__":
     main()
