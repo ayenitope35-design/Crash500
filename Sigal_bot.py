@@ -1,3 +1,4 @@
+
 import os, json, time, requests, websocket
 
 APP_ID = os.environ["DERIV_APP_ID"]
@@ -10,7 +11,7 @@ MAX_TRADES = 5
 FAST_EMA = 20
 SLOW_EMA = 50
 COOLDOWN_TICKS = 30
-MIN_GAP_PCT = 0.00002
+MIN_GAP_PCT = 0.000001
 MAX_CONSECUTIVE_LOSSES = 2
 STOP_LOSS = -1.00
 TAKE_PROFIT = 1.00
@@ -44,6 +45,49 @@ def send_req(ws, payload):
         if "error" in msg:
             raise Exception(msg["error"].get("message", msg["error"]))
         return msg
+
+def connect_demo():
+    print("Getting demo account...")
+    r = requests.get(f"{BASE}/trading/v1/options/accounts", headers=HEADERS)
+    print("Accounts status:", r.status_code)
+    if not r.ok:
+        raise Exception(r.text)
+
+    demo = None
+    for a in r.json().get("data", []):
+        print("Account:", a.get("account_id") or a.get("id"), a.get("account_type"))
+        if str(a.get("account_type", "")).lower() == "demo":
+            demo = a
+
+    if not demo:
+        raise Exception("No demo account found")
+
+    account_id = demo.get("account_id") or demo.get("id")
+    r = requests.post(
+        f"{BASE}/trading/v1/options/accounts/{account_id}/otp",
+        headers=HEADERS,
+    )
+    if not r.ok:
+        raise Exception(r.text)
+
+    ws_url = r.json()["data"]["url"]
+    print("Connecting to Deriv demo...")
+    ws = websocket.create_connection(ws_url, timeout=25)
+    print("CONNECTED. DEMO CONFIRMED.")
+
+    history = send_req(ws, {
+        "ticks_history": SYMBOL,
+        "count": 200,
+        "end": "latest",
+    })
+    prices.clear()
+    for price in history["history"]["prices"]:
+        prices.append(float(price))
+    print("Price history loaded:", len(prices))
+
+    ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
+    ws.settimeout(25)
+    return ws
 
 def wait_result(ws, contract_id):
     for _ in range(60):
@@ -79,46 +123,7 @@ def place_trade(ws, direction):
     return profit
 
 def main():
-    print("Getting demo account...")
-    r = requests.get(f"{BASE}/trading/v1/options/accounts", headers=HEADERS)
-    print("Accounts status:", r.status_code)
-    if not r.ok:
-        raise Exception(r.text)
-
-    accounts = r.json().get("data", [])
-    demo = None
-    for a in accounts:
-        print("Account:", a.get("account_id") or a.get("id"), a.get("account_type"))
-        if str(a.get("account_type", "")).lower() == "demo":
-            demo = a
-
-    if not demo:
-        raise Exception("No demo account found")
-
-    account_id = demo.get("account_id") or demo.get("id")
-    r = requests.post(
-        f"{BASE}/trading/v1/options/accounts/{account_id}/otp",
-        headers=HEADERS,
-    )
-    if not r.ok:
-        raise Exception(r.text)
-
-    ws_url = r.json()["data"]["url"]
-    print("Connecting to Deriv demo...")
-    ws = websocket.create_connection(ws_url, timeout=20)
-    print("CONNECTED. DEMO CONFIRMED.")
-
-    history = send_req(ws, {
-        "ticks_history": SYMBOL,
-        "count": 200,
-        "end": "latest",
-    })
-    for price in history["history"]["prices"]:
-        prices.append(float(price))
-    print("Price history loaded:", len(prices))
-
-    ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
-    ws.settimeout(None)
+    ws = connect_demo()
 
     trades = 0
     tick_count = 0
@@ -139,7 +144,27 @@ def main():
             print("Stopped after", consecutive_losses, "losses in a row")
             break
 
-        msg = json.loads(ws.recv())
+        try:
+            raw = ws.recv()
+        except websocket.WebSocketTimeoutException:
+            try:
+                ws.ping()
+                print("Ping sent, waiting for ticks...")
+            except Exception:
+                print("Connection lost, reconnecting...")
+                ws = connect_demo()
+            continue
+        except Exception as e:
+            print("Connection error:", e)
+            print("Reconnecting in 5 seconds...")
+            time.sleep(5)
+            ws = connect_demo()
+            continue
+
+        if not raw:
+            continue
+
+        msg = json.loads(raw)
         if "error" in msg:
             print("Deriv error:", msg["error"].get("message"))
             continue
@@ -183,7 +208,15 @@ def main():
         last_trade_tick = tick_count
         print(f"Trade {trades}/{MAX_TRADES}: {direction}")
 
-        profit = place_trade(ws, direction)
+        try:
+            profit = place_trade(ws, direction)
+        except Exception as e:
+            print("Trade error:", e)
+            print("Reconnecting...")
+            time.sleep(5)
+            ws = connect_demo()
+            continue
+
         total_profit += profit
 
         if profit > 0:
