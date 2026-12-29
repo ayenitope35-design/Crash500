@@ -6,7 +6,7 @@ TOKEN = os.environ["DERIV_API_TOKEN"]
 
 SYMBOL = "1HZ10V"          # Volatility 10 (1s)
 STAKE = 0.35
-DURATION = 20              # ticks
+DURATION = 10              # ticks
 MAX_TRADES = 5
 FAST_EMA = 20
 SLOW_EMA = 50
