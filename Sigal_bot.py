@@ -1,175 +1,106 @@
-import asyncio
-import json
-import os
-import websockets
-from collections import deque
+import os, json, time
+import websocket
+import requests
 
-# ===== SETTINGS =====
-SYMBOL = "1HZ25V"          # Volatility 25 (1s)
-STAKE = 0.35
-DURATION = 15              # ticks
-EMA_PERIOD = 50
-RSI_PERIOD = 14
-RSI_OVERSOLD = 35
-RSI_OVERBOUGHT = 65
-COOLDOWN_TICKS = 15
-MAX_TRADES = 10
-MAX_CONSECUTIVE_LOSSES = 4
-TAKE_PROFIT = 1.50
-STOP_LOSS = -1.40
-# ====================
+SYMBOL = "1HZ25V"
+WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 
-APP_ID = os.environ.get("DERIV_APP_ID", "1089")
-TOKEN = os.environ.get("DERIV_API_TOKEN", "")
-prices = deque(maxlen=300)
+TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TG_TOKEN")
+TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("TG_CHAT_ID")
 
-def ema(data, period):
-    if len(data) < period:
-        return None
+prices = []
+ema_fast = None
+ema_slow = None
+last_signal = None
+
+def send_telegram(text):
+    print(text, flush=True)
+    if TG_TOKEN and TG_CHAT:
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
+                data={"chat_id": TG_CHAT, "text": text},
+                timeout=10,
+            )
+        except Exception as e:
+            print("Telegram error:", e, flush=True)
+
+def ema(prev, price, period):
     k = 2 / (period + 1)
-    value = sum(list(data)[:period]) / period
-    for price in list(data)[period:]:
-        value = price * k + value * (1 - k)
-    return value
+    return price if prev is None else price * k + prev * (1 - k)
 
 def rsi(data, period=14):
     if len(data) < period + 1:
         return None
     gains, losses = [], []
-    values = list(data)[-(period + 1):]
-    for i in range(1, len(values)):
-        change = values[i] - values[i - 1]
-        gains.append(max(change, 0))
-        losses.append(max(-change, 0))
-    avg_gain = sum(gains) / period
+    for i in range(-period, 0):
+        diff = data[i] - data[i - 1]
+        gains.append(max(diff, 0))
+        losses.append(max(-diff, 0))
     avg_loss = sum(losses) / period
     if avg_loss == 0:
         return 100.0
-    rs = avg_gain / avg_loss
+    rs = (sum(gains) / period) / avg_loss
     return 100 - (100 / (1 + rs))
 
-async def main():
-    trades = wins = losses = consecutive_losses = 0
-    profit = 0.0
-    cooldown = 0
-    prev_rsi = None
-    in_trade = False
+def on_open(ws):
+    print("Connected", flush=True)
+    print(f"Watching {SYMBOL}", flush=True)
+    ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
 
-    while trades < MAX_TRADES:
-        try:
-            uri = f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}"
-            async with websockets.connect(uri) as ws:
-                await ws.send(json.dumps({"authorize": TOKEN}))
-                auth = json.loads(await ws.recv())
-                if "error" in auth:
-                    print("Auth error:", auth["error"]["message"], flush=True)
-                    return
-                print("Connected. Balance:", auth["authorize"]["balance"],
-                      auth["authorize"]["currency"], flush=True)
+def on_message(ws, message):
+    global ema_fast, ema_slow, last_signal
+    data = json.loads(message)
 
-                await ws.send(json.dumps({
-                    "ticks_history": SYMBOL,
-                    "count": 200,
-                    "end": "latest",
-                    "style": "ticks",
-                    "subscribe": 1
-                }))
+    if "error" in data:
+        print("Deriv error:", data["error"], flush=True)
+        return
+    if "tick" not in data:
+        return
 
-                while trades < MAX_TRADES:
-                    msg = json.loads(await ws.recv())
+    price = float(data["tick"]["quote"])
+    prices.append(price)
+    if len(prices) > 200:
+        prices.pop(0)
 
-                    if "history" in msg:
-                        prices.clear()
-                        prices.extend(msg["history"]["prices"])
-                        print(f"Loaded {len(prices)} ticks. Watching {SYMBOL}...", flush=True)
-                        continue
+    ema_fast = ema(ema_fast, price, 9)
+    ema_slow = ema(ema_slow, price, 21)
+    r = rsi(prices)
 
-                    if "tick" in msg:
-                        price = msg["tick"]["quote"]
-                        prices.append(price)
-                        if cooldown > 0:
-                            cooldown -= 1
-                        if in_trade or len(prices) < 60:
-                            continue
+    if len(prices) < 30 or r is None:
+        print(f"{SYMBOL} {price} warming up {len(prices)}/30", flush=True)
+        return
 
-                        trend = ema(prices, EMA_PERIOD)
-                        current_rsi = rsi(prices, RSI_PERIOD)
-                        if trend is None or current_rsi is None:
-                            continue
+    signal = None
+    if ema_fast > ema_slow and 55 < r < 70:
+        signal = "CALL"
+    elif ema_fast < ema_slow and 30 < r < 45:
+        signal = "PUT"
 
-                        signal = None
-                        if prev_rsi is not None and cooldown == 0:
-                            if price > trend and prev_rsi <= RSI_OVERSOLD < current_rsi:
-                                signal = "CALL"
-                            elif price < trend and prev_rsi >= RSI_OVERBOUGHT > current_rsi:
-                                signal = "PUT"
-                        prev_rsi = current_rsi
+    print(f"{SYMBOL} {price} EMA9={ema_fast:.2f} EMA21={ema_slow:.2f} RSI={r:.1f}", flush=True)
 
-                        if signal:
-                            print(f"Signal {signal} | price={price} EMA50={trend:.4f} RSI={current_rsi:.1f}", flush=True)
-                            in_trade = True
-                            await ws.send(json.dumps({
-                                "buy": 1,
-                                "price": STAKE,
-                                "parameters": {
-                                    "amount": STAKE,
-                                    "basis": "stake",
-                                    "contract_type": signal,
-                                    "currency": "USD",
-                                    "duration": DURATION,
-                                    "duration_unit": "t",
-                                    "symbol": SYMBOL
-                                }
-                            }))
+    if signal and signal != last_signal:
+        last_signal = signal
+        send_telegram(f"{signal} signal\n{SYMBOL}\nPrice: {price}\nRSI: {r:.1f}")
+    elif not signal:
+        last_signal = None
 
-                    elif "buy" in msg:
-                        contract_id = msg["buy"]["contract_id"]
-                        print("Trade placed. Contract:", contract_id, flush=True)
-                        await ws.send(json.dumps({
-                            "proposal_open_contract": 1,
-                            "contract_id": contract_id,
-                            "subscribe": 1
-                        }))
+def on_error(ws, error):
+    print("Error:", error, flush=True)
 
-                    elif "proposal_open_contract" in msg:
-                        contract = msg["proposal_open_contract"]
-                        if contract.get("is_sold"):
-                            trade_profit = float(contract.get("profit", 0))
-                            profit += trade_profit
-                            trades += 1
-                            if trade_profit > 0:
-                                wins += 1
-                                consecutive_losses = 0
-                                result = "WIN"
-                            else:
-                                losses += 1
-                                consecutive_losses += 1
-                                result = "LOSS"
-                            print(f"Trade {trades}/{MAX_TRADES}: {result} {trade_profit:+.2f} | Total profit: {profit:+.2f}", flush=True)
-                            in_trade = False
-                            cooldown = COOLDOWN_TICKS
-                            prev_rsi = None
+def on_close(ws, code, msg):
+    print("Closed:", code, msg, flush=True)
 
-                            if consecutive_losses >= MAX_CONSECUTIVE_LOSSES:
-                                print("Stopping: max consecutive losses reached.", flush=True)
-                                trades = MAX_TRADES
-                            elif profit >= TAKE_PROFIT:
-                                print("Stopping: take profit reached.", flush=True)
-                                trades = MAX_TRADES
-                            elif profit <= STOP_LOSS:
-                                print("Stopping: stop loss reached.", flush=True)
-                                trades = MAX_TRADES
-
-                    elif "error" in msg:
-                        print("Error:", msg["error"]["message"], flush=True)
-                        in_trade = False
-
-        except Exception as e:
-            print("Connection lost:", e, "- reconnecting in 5s...", flush=True)
-            in_trade = False
-            await asyncio.sleep(5)
-
-    print(f"Final wins: {wins}, losses: {losses}, profit: {profit:+.2f}", flush=True)
-
-if __name__ == "__main__":
-    asyncio.run(main())
+while True:
+    try:
+        ws = websocket.WebSocketApp(
+            WS_URL,
+            on_open=on_open,
+            on_message=on_message,
+            on_error=on_error,
+            on_close=on_close,
+        )
+        ws.run_forever(ping_interval=30, ping_timeout=10)
+    except Exception as e:
+        print("Reconnecting after error:", e, flush=True)
+    time.sleep(5)
