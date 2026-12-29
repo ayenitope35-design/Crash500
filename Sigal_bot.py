@@ -19,7 +19,7 @@ TAKE_PROFIT = 1.50
 STOP_LOSS = -1.40
 # ====================
 
-APP_ID = os.environ.get("DERIV_APP_ID", "1089")`
+APP_ID = os.environ.get("DERIV_APP_ID", "1089")
 TOKEN = os.environ.get("DERIV_API_TOKEN", "")
 prices = deque(maxlen=300)
 
