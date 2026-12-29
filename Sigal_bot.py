@@ -4,7 +4,7 @@ from collections import deque
 
 APP_ID = os.environ["DERIV_APP_ID"]
 TOKEN = os.environ["DERIV_API_TOKEN"]
-SYMBOL = "CRASH500"
+SYMBOL = "1HZ10V"
 STAKE = 0.35
 DURATION = 5
 MAX_TRADES = 5
