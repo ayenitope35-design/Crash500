@@ -1,29 +1,18 @@
 import os, json, time
 import websocket
-import requests
 
 SYMBOL = "1HZ25V"
 WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
-
-TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TG_TOKEN")
-TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("TG_CHAT_ID")
+EXPIRY_SECONDS = 300
 
 prices = []
 ema_fast = None
 ema_slow = None
 last_signal = None
-
-def send_telegram(text):
-    print(text, flush=True)
-    if TG_TOKEN and TG_CHAT:
-        try:
-            requests.post(
-                f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-                data={"chat_id": TG_CHAT, "text": text},
-                timeout=10,
-            )
-        except Exception as e:
-            print("Telegram error:", e, flush=True)
+pending = None
+wins = 0
+losses = 0
+draws = 0
 
 def ema(prev, price, period):
     k = 2 / (period + 1)
@@ -32,16 +21,45 @@ def ema(prev, price, period):
 def rsi(data, period=14):
     if len(data) < period + 1:
         return None
-    gains, losses = [], []
+    gains, losses_list = [], []
     for i in range(-period, 0):
         diff = data[i] - data[i - 1]
         gains.append(max(diff, 0))
-        losses.append(max(-diff, 0))
-    avg_loss = sum(losses) / period
+        losses_list.append(max(-diff, 0))
+    avg_loss = sum(losses_list) / period
     if avg_loss == 0:
         return 100.0
     rs = (sum(gains) / period) / avg_loss
     return 100 - (100 / (1 + rs))
+
+def check_result(price):
+    global pending, wins, losses, draws
+    if not pending:
+        return
+    if time.time() < pending["expiry"]:
+        return
+
+    entry = pending["entry"]
+    direction = pending["signal"]
+
+    if price == entry:
+        result = "DRAW"
+        draws += 1
+    elif (direction == "CALL" and price > entry) or (direction == "PUT" and price < entry):
+        result = "WIN"
+        wins += 1
+    else:
+        result = "LOSS"
+        losses += 1
+
+    total = wins + losses
+    rate = (wins / total * 100) if total else 0
+    print(
+        f"RESULT: {direction} {result} entry {entry} exit {price} | "
+        f"Wins {wins} Losses {losses} Draws {draws} | Win rate {rate:.1f}%",
+        flush=True,
+    )
+    pending = None
 
 def on_open(ws):
     print("Connected", flush=True)
@@ -49,7 +67,7 @@ def on_open(ws):
     ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
 
 def on_message(ws, message):
-    global ema_fast, ema_slow, last_signal
+    global ema_fast, ema_slow, last_signal, pending
     data = json.loads(message)
 
     if "error" in data:
@@ -62,6 +80,8 @@ def on_message(ws, message):
     prices.append(price)
     if len(prices) > 200:
         prices.pop(0)
+
+    check_result(price)
 
     ema_fast = ema(ema_fast, price, 9)
     ema_slow = ema(ema_slow, price, 21)
@@ -79,9 +99,14 @@ def on_message(ws, message):
 
     print(f"{SYMBOL} {price} EMA9={ema_fast:.2f} EMA21={ema_slow:.2f} RSI={r:.1f}", flush=True)
 
-    if signal and signal != last_signal:
+    if signal and signal != last_signal and not pending:
         last_signal = signal
-        send_telegram(f"{signal} signal\n{SYMBOL}\nPrice: {price}\nRSI: {r:.1f}")
+        pending = {
+            "signal": signal,
+            "entry": price,
+            "expiry": time.time() + EXPIRY_SECONDS,
+        }
+        print(f"{signal} signal\n{SYMBOL}\nPrice: {price}\nRSI: {r:.1f}\nChecking result in 5 minutes", flush=True)
     elif not signal:
         last_signal = None
 
