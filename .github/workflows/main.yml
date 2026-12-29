@@ -26,7 +26,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install requests websocket-client
+          pip install requests websocket-client websockets
 
       - name: Run Crash500 bot
         env:
