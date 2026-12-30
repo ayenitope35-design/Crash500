@@ -43,7 +43,7 @@ async def run():
     while True:
         try:
             async with websockets.connect(
-                f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}"
+                f"wss://ws.binaryws.com/websockets/v3?app_id={APP_ID}"
             ) as ws:
                 await ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
                 print("Connected, subscribed to", SYMBOL, flush=True)
