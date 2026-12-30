@@ -7,7 +7,7 @@ SYMBOL = "CRASH500"
 EXPIRY_SECONDS = 300
 CONFIRM_TICKS = 5
 
-prices = deque(maxlen=1000)
+prices = deque(maxlen=2000)
 wins = 0
 losses = 0
 pending = None
@@ -23,10 +23,11 @@ def ema(data, period):
     return value
 
 def rsi(data, period=14):
+    step = 10
     gains = []
     losses_list = []
-    for i in range(1, period + 1):
-        diff = data[-i] - data[-i - 1]
+    for i in range(period):
+        diff = data[-1 - i * step] - data[-1 - (i + 1) * step]
         gains.append(max(diff, 0))
         losses_list.append(max(-diff, 0))
     avg_gain = sum(gains) / period
@@ -90,9 +91,9 @@ async def run():
                     up = price > e200 and e50 > e200 + 0.5
                     down = e200 > price and e200 > e50 + 0.5
                     call_ok = price > high + buf and range_ok and up
-                    call_ok = call_ok and r >= 55 and r <= 65
+                    call_ok = call_ok and r >= 55 and r <= 80
                     put_ok = price < low - buf and range_ok and down
-                    put_ok = put_ok and r >= 35 and r <= 45
+                    put_ok = put_ok and r >= 20 and r <= 45
                     call_count = call_count + 1 if call_ok else 0
                     put_count = put_count + 1 if put_ok else 0
                     if call_count >= CONFIRM_TICKS:
@@ -109,5 +110,4 @@ async def run():
             print(f"Disconnected: {e}. Reconnecting in 5 seconds...", flush=True)
             await asyncio.sleep(5)
 
-if __name__ == "__main__":
-    asyncio.run(run())
+if __name__ == "__main
