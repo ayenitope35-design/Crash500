@@ -1,4 +1,5 @@
-import os, json, time
+
+import json, time
 import websocket
 
 SYMBOL = "1HZ25V"
@@ -8,11 +9,12 @@ EXPIRY_SECONDS = 300
 prices = []
 ema_fast = None
 ema_slow = None
-last_signal = None
 pending = None
 wins = 0
 losses = 0
 draws = 0
+tick_count = 0
+last_summary = time.time()
 
 def ema(prev, price, period):
     k = 2 / (period + 1)
@@ -32,16 +34,17 @@ def rsi(data, period=14):
     rs = (sum(gains) / period) / avg_loss
     return 100 - (100 / (1 + rs))
 
+def score():
+    total = wins + losses
+    rate = (wins / total * 100) if total else 0
+    return f"Wins {wins} Losses {losses} Draws {draws} | Win rate {rate:.1f}%"
+
 def check_result(price):
     global pending, wins, losses, draws
-    if not pending:
+    if not pending or time.time() < pending["expiry"]:
         return
-    if time.time() < pending["expiry"]:
-        return
-
     entry = pending["entry"]
     direction = pending["signal"]
-
     if price == entry:
         result = "DRAW"
         draws += 1
@@ -51,14 +54,7 @@ def check_result(price):
     else:
         result = "LOSS"
         losses += 1
-
-    total = wins + losses
-    rate = (wins / total * 100) if total else 0
-    print(
-        f"RESULT: {direction} {result} entry {entry} exit {price} | "
-        f"Wins {wins} Losses {losses} Draws {draws} | Win rate {rate:.1f}%",
-        flush=True,
-    )
+    print(f"RESULT: {direction} {result} entry {entry} exit {price} | {score()}", flush=True)
     pending = None
 
 def on_open(ws):
@@ -67,9 +63,8 @@ def on_open(ws):
     ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
 
 def on_message(ws, message):
-    global ema_fast, ema_slow, last_signal, pending
+    global ema_fast, ema_slow, pending, tick_count, last_summary
     data = json.loads(message)
-
     if "error" in data:
         print("Deriv error:", data["error"], flush=True)
         return
@@ -80,6 +75,7 @@ def on_message(ws, message):
     prices.append(price)
     if len(prices) > 200:
         prices.pop(0)
+    tick_count += 1
 
     check_result(price)
 
@@ -87,9 +83,15 @@ def on_message(ws, message):
     ema_slow = ema(ema_slow, price, 21)
     r = rsi(prices)
 
+    if time.time() - last_summary >= 60:
+        last_summary = time.time()
+        print(f"SUMMARY: {score()} | Price {price}", flush=True)
+
     if len(prices) < 30 or r is None:
-        print(f"{SYMBOL} {price} warming up {len(prices)}/30", flush=True)
         return
+
+    if tick_count % 30 == 0:
+        print(f"{SYMBOL} {price} EMA9={ema_fast:.2f} EMA21={ema_slow:.2f} RSI={r:.1f}", flush=True)
 
     signal = None
     if ema_fast > ema_slow and 55 < r < 70:
@@ -97,18 +99,9 @@ def on_message(ws, message):
     elif ema_fast < ema_slow and 30 < r < 45:
         signal = "PUT"
 
-    print(f"{SYMBOL} {price} EMA9={ema_fast:.2f} EMA21={ema_slow:.2f} RSI={r:.1f}", flush=True)
-
-    if signal and signal != last_signal and not pending:
-        last_signal = signal
-        pending = {
-            "signal": signal,
-            "entry": price,
-            "expiry": time.time() + EXPIRY_SECONDS,
-        }
-        print(f"{signal} signal\n{SYMBOL}\nPrice: {price}\nRSI: {r:.1f}\nChecking result in 5 minutes", flush=True)
-    elif not signal:
-        last_signal = None
+    if signal and not pending:
+        pending = {"signal": signal, "entry": price, "expiry": time.time() + EXPIRY_SECONDS}
+        print(f"{signal} signal | {SYMBOL} | Price: {price} | RSI: {r:.1f} | Checking result in 5 minutes", flush=True)
 
 def on_error(ws, error):
     print("Error:", error, flush=True)
@@ -118,13 +111,7 @@ def on_close(ws, code, msg):
 
 while True:
     try:
-        ws = websocket.WebSocketApp(
-            WS_URL,
-            on_open=on_open,
-            on_message=on_message,
-            on_error=on_error,
-            on_close=on_close,
-        )
+        ws = websocket.WebSocketApp(WS_URL, on_open=on_open, on_message=on_message, on_error=on_error, on_close=on_close)
         ws.run_forever(ping_interval=30, ping_timeout=10)
     except Exception as e:
         print("Reconnecting after error:", e, flush=True)
