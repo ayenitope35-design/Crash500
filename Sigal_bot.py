@@ -72,13 +72,13 @@ def check_signal(price, high, low, r, e50, e200):
     else:
         state["put_c"] = 0
 
-    if state["call_c"] >= 15:
+    if state["call_c"] >= 5:
         state["pending"] = ("CALL", price, time.time() + EXPIRY)
         state["call_c"] = 0
         print("CALL BREAKOUT signal | Price:", price, flush=True)
         print("High:", high, "Low:", low, "RSI:", round(r, 1), flush=True)
 
-    if state["put_c"] >= 15:
+    if state["put_c"] >= 5:
         state["pending"] = ("PUT", price, time.time() + EXPIRY)
         state["put_c"] = 0
         print("PUT BREAKOUT signal | Price:", price, flush=True)
