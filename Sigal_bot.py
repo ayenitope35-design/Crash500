@@ -87,7 +87,7 @@ async def run():
                         print(f"Price {price} High {high} Low {low} RSI {r:.1f} EMA50 {e50:.2f} EMA200 {e200:.2f}", flush=True)
                     if pending:
                         continue
-                    range_ok = (high - low) > price * 0.002
+                    range_ok = (high - low) > price * 0.0002
                     up = price > e200 and e50 > e200 + 0.5
                     down = e200 > price and e200 > e50 + 0.5
                     call_ok = price > high + buf and range_ok and up
