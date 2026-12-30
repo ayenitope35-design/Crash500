@@ -11,8 +11,11 @@ EXPIRY_SECONDS = 300
 COOLDOWN_SECONDS = 60
 
 ENDPOINTS = [
-    f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}",
-    f"wss://ws.binaryws.com/websockets/v3?app_id={APP_ID}",
+    "wss://api.derivws.com/trading/v1/options/ws/public",
+    f"wss://ws.derivws.com/websockets/v3?app_id=1089",
+    f"wss://ws.binaryws.com/websockets/v3?app_id=1089",
+]
+    
 ]
 
 HEADERS = {
