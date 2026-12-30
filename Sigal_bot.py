@@ -95,9 +95,9 @@ def on_message(ws, message):
 
     signal = None
     if ema_fast > ema_slow and 55 < r < 70:
-        signal = "CALL"
-    elif ema_fast < ema_slow and 30 < r < 45:
         signal = "PUT"
+    elif ema_fast < ema_slow and 30 < r < 45:
+        signal = "CALL"
 
     if signal and not pending:
         pending = {"signal": signal, "entry": price, "expiry": time.time() + EXPIRY_SECONDS}
