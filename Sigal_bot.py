@@ -2,31 +2,27 @@ import asyncio
 import json
 import time
 from collections import deque
-
 import websockets
 
-SYMBOL = "1HZ100V"  # keep your symbol if different
+SYMBOL = "1HZ100V"
 APP_ID = 16929
-EXPIRY_SECONDS = 300
+EXPIRY = 300
 
-ENDPOINTS = [
-    f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}",
-    f"wss://ws.binaryws.com/websockets/v3?app_id={APP_ID}",
+URLS = [
+    "wss://ws.derivws.com/websockets/v3?app_id=" + str(APP_ID),
+    "wss://ws.binaryws.com/websockets/v3?app_id=" + str(APP_ID),
 ]
-
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
+    "User-Agent": "Mozilla/5.0",
     "Origin": "https://app.deriv.com",
 }
 
 prices = deque(maxlen=1000)
-tick_count = 0
-wins = 0
-losses = 0
-pending = None
-call_confirm = 0
-put_confirm = 0
-attempt = 0
+state = {"ticks": 0, "wins": 0, "losses": 0}
+state["pending"] = None
+state["call_c"] = 0
+state["put_c"] = 0
+state["attempt"] = 0
 
 def ema(values, period):
     k = 2 / (period + 1)
@@ -35,85 +31,114 @@ def ema(values, period):
         result = v * k + result * (1 - k)
     return result
 
-def rsi(values, period=14):
-    gains, losses_ = [], []
-    for i in range(1, len(values)):
-        diff = values[i] - values[i - 1]
-        gains.append(max(diff, 0))
-        losses_.append(max(-diff, 0))
-    avg_gain = sum(gains[-period:]) / period
-    avg_loss = sum(losses_[-period:]) / period
-    if avg_loss == 0:
+def rsi(values):
+    gains = 0
+    losses = 0
+    recent = values[-15:]
+    for i in range(1, len(recent)):
+        diff = recent[i] - recent[i - 1]
+        if diff > 0:
+            gains += diff
+        else:
+            losses += -diff
+    if losses == 0:
         return 100.0
-    rs = avg_gain / avg_loss
+    rs = (gains / 14) / (losses / 14)
     return 100 - (100 / (1 + rs))
 
-async def run():
-    global tick_count, wins, losses, pending
-    global call_confirm, put_confirm, attempt
+def check_signal(price, high, low, r, e50, e200):
+    buffer = price * 0.00015
+    range_ok = (high - low) > price * 0.001
+    up = price > e200 and e50 > e200
+    down = e200 > price and e200 > e50
 
+    call_ok = range_ok and up
+    call_ok = call_ok and price > high + buffer
+    call_ok = call_ok and r >= 55 and r <= 75
+
+    put_ok = range_ok and down
+    put_ok = put_ok and low - buffer > price
+    put_ok = put_ok and r >= 25 and r <= 45
+
+    if call_ok:
+        state["call_c"] += 1
+    else:
+        state["call_c"] = 0
+
+    if put_ok:
+        state["put_c"] += 1
+    else:
+        state["put_c"] = 0
+
+    if state["call_c"] >= 15:
+        state["pending"] = ("CALL", price, time.time() + EXPIRY)
+        state["call_c"] = 0
+        print("CALL BREAKOUT signal | Price:", price, flush=True)
+        print("High:", high, "Low:", low, "RSI:", round(r, 1), flush=True)
+
+    if state["put_c"] >= 15:
+        state["pending"] = ("PUT", price, time.time() + EXPIRY)
+        state["put_c"] = 0
+        print("PUT BREAKOUT signal | Price:", price, flush=True)
+        print("High:", high, "Low:", low, "RSI:", round(r, 1), flush=True)
+
+def on_tick(price):
+    prices.append(price)
+    state["ticks"] += 1
+
+    if len(prices) < 301:
+        if state["ticks"] % 20 == 0:
+            print("Warming up", len(prices), "/301 Price:", price, flush=True)
+        return
+
+    history = list(prices)
+    previous = history[:-1]
+    high = max(previous[-300:])
+    low = min(previous[-300:])
+    r = rsi(history)
+    e50 = ema(history[-300:], 50)
+    e200 = ema(history[-300:], 200)
+
+    if state["ticks"] % 20 == 0:
+        print("Price:", price, "High:", high, "Low:", low, flush=True)
+        print("RSI:", round(r, 1), "EMA50:", round(e50, 2), "EMA200:", round(e200, 2), flush=True)
+
+    pending = state["pending"]
+    if pending is not None:
+        direction, entry, expiry = pending
+        if time.time() >= expiry:
+            won = price > entry
+            if direction == "PUT":
+                won = entry > price
+            if won:
+                state["wins"] += 1
+                result = "WIN"
+            else:
+                state["losses"] += 1
+                result = "LOSS"
+            total = state["wins"] + state["losses"]
+            rate = state["wins"] / total * 100
+            print("RESULT:", direction, result, "entry", entry, "exit", price, flush=True)
+            print("Wins", state["wins"], "Losses", state["losses"], "Win rate", round(rate, 1), flush=True)
+            state["pending"] = None
+        return
+
+    check_signal(price, high, low, r, e50, e200)
+
+async def run():
     while True:
-        url = ENDPOINTS[attempt % len(ENDPOINTS)]
-        attempt += 1
+        url = URLS[state["attempt"] % 2]
+        state["attempt"] += 1
         try:
             async with websockets.connect(url, additional_headers=HEADERS) as ws:
                 await ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
-                print("Connected to", url, flush=True)
-                print("Subscribed to", SYMBOL, flush=True)
-
+                print("Connected. Subscribed to", SYMBOL, flush=True)
                 async for message in ws:
                     data = json.loads(message)
-                    if "tick" not in data:
-                        continue
+                    if "tick" in data:
+                        on_tick(float(data["tick"]["quote"]))
+        except Exception as e:
+            print("Reconnecting...", e, flush=True)
+            await asyncio.sleep(10)
 
-                    price = float(data["tick"]["quote"])
-                    prices.append(price)
-                    tick_count += 1
-
-                    if len(prices) < 301:
-                        if tick_count % 20 == 0:
-                            print(f"Warming up {len(prices)}/301 Price: {price}", flush=True)
-                        continue
-
-                    history = list(prices)
-                    previous = history[:-1]
-                    high = max(previous[-300:])
-                    low = min(previous[-300:])
-                    current_rsi = rsi(history)
-                    ema50 = ema(history[-300:], 50)
-                    ema200 = ema(history[-300:], 200)
-
-                    if tick_count % 20 == 0:
-                        print(
-                            f"Price: {price} High: {high} Low: {low} "
-                            f"RSI: {current_rsi:.1f} EMA50: {ema50:.2f} EMA200: {ema200:.2f}",
-                            flush=True,
-                        )
-
-                    if pending and time.time() >= pending["expiry"]:
-                        entry = pending["entry"]
-                        direction = pending["direction"]
-                        won = price > entry if direction == "CALL" else price < entry
-                        if won:
-                            wins += 1
-                        else:
-                            losses += 1
-                        total = wins + losses
-                        print(
-                            f"RESULT: {direction} {'WIN' if won else 'LOSS'} "
-                            f"entry {entry} exit {price} | Wins {wins} Losses {losses} | "
-                            f"Win rate {wins / total * 100:.1f}%",
-                            flush=True,
-                        )
-                        pending = None
-                        call_confirm = 0
-                        put_confirm = 0
-                        continue
-
-                    if pending:
-                        continue
-
-                    buffer = price * 0.00015
-                    range_ok = (high - low) > price * 0.001
-                    uptrend = price > ema200 and ema50 > ema200
-                    downtrend = price < ema200 and ema50 < ema
+asyncio.run(run())
