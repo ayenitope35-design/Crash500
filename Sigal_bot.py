@@ -95,8 +95,8 @@ def on_tick(price):
 
     history = list(prices)
     previous = history[:-1]
-    high = max(previous[-300:])
-    low = min(previous[-300:])
+    high = max(previous[-315:-15])
+    low = min(previous[-315:-15]) 
     r = rsi(history)
     e50 = ema(history[-300:], 50)
     e200 = ema(history[-300:], 200)
