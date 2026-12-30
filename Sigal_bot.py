@@ -9,8 +9,10 @@ APP_ID = 16929
 EXPIRY = 300
 
 URLS = [
-    "wss://ws.derivws.com/websockets/v3?app_id=" + str(APP_ID),
-    "wss://ws.binaryws.com/websockets/v3?app_id=" + str(APP_ID),
+    URLS = [
+    "wss://api.derivws.com/trading/v1/options/ws/public",
+    "wss://api.derivws.com/trading/v1/options/ws/public",
+]
 ]
 HEADERS = {
     "User-Agent": "Mozilla/5.0",
