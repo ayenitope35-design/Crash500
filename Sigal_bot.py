@@ -4,8 +4,8 @@ import websockets
 from collections import deque
 
 APP_ID = "1089"
-SYMBOL = "frxXAUUSD"   # <-- change this to your old symbol if different
-EXPIRY_SECONDS = 300   # 5 minutes
+SYMBOL = "CRASH500"
+EXPIRY_SECONDS = 300
 CONFIRM_TICKS = 5
 
 prices = deque(maxlen=1000)
@@ -40,7 +40,7 @@ def rsi(data, period=14):
 async def run():
     global wins, losses, pending, call_count, put_count, tick_count
 
-    url = f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}"
+    url = f"wss://ws.binaryws.com/websockets/v3?app_id={APP_ID}"
 
     while True:
         try:
@@ -77,14 +77,10 @@ async def run():
                     low = min(window)
                     buf = price * 0.00015
 
-                    # Check pending result
                     if pending and epoch >= pending["expiry"]:
                         direction = pending["direction"]
                         entry = pending["entry"]
-                        if direction == "CALL":
-                            won = price > entry
-                        else:
-                            won = price < entry
+                        won = price > entry if direction == "CALL" else price < entry
 
                         if won:
                             wins += 1
