@@ -5,12 +5,8 @@ from collections import deque
 import websockets
 
 SYMBOL = "1HZ100V"
-APP_ID = 16929
 EXPIRY_SECONDS = 300
-ENDPOINTS = [
-    f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}",
-    f"wss://ws.binaryws.com/websockets/v3?app_id={APP_ID}",
-]
+URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
     "Origin": "https://app.deriv.com",
@@ -20,7 +16,6 @@ tick_count = 0
 wins = 0
 losses = 0
 pending = None
-attempt = 0
 
 def ema(values, period):
     k = 2 / (period + 1)
@@ -83,19 +78,18 @@ def process(price):
         print(f"PUT BREAKOUT signal | Price: {price} | High: {high} | Low: {low} | RSI: {current_rsi:.1f} | EMA50: {e50:.2f} | EMA200: {e200:.2f}", flush=True)
 
 async def run():
-    global attempt
     while True:
-        url = ENDPOINTS[attempt % len(ENDPOINTS)]
-        attempt += 1
         try:
-            async with websockets.connect(url, additional_headers=HEADERS) as ws:
+            async with websockets.connect(URL, additional_headers=HEADERS) as ws:
                 await ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
-                print("Connected to", url, flush=True)
+                print("Connected", flush=True)
                 print("Subscribed to", SYMBOL, flush=True)
                 async for message in ws:
                     data = json.loads(message)
                     if "tick" in data:
                         process(float(data["tick"]["quote"]))
+                    elif "error" in data:
+                        print("Deriv error:", data["error"], flush=True)
         except Exception as e:
             print("Reconnecting...", e, flush=True)
             await asyncio.sleep(10)
