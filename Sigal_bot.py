@@ -1,3 +1,4 @@
+
 import asyncio
 import json
 import time
@@ -6,14 +7,11 @@ from collections import deque
 import websockets
 
 SYMBOL = "1HZ100V"
-APP_ID = 16929
 EXPIRY_SECONDS = 300
 COOLDOWN_SECONDS = 60
 
 ENDPOINTS = [
     "wss://api.derivws.com/trading/v1/options/ws/public",
-    "wss://ws.derivws.com/websockets/v3?app_id=1089",
-    "wss://ws.binaryws.com/websockets/v3?app_id=1089",
 ]
 
 HEADERS = {
@@ -34,12 +32,13 @@ cooldown_until = 0
 def ema(values, period):
     k = 2 / (period + 1)
     result = values[0]
-    for v in values[1:]:
+    for v in values:
         result = v * k + result * (1 - k)
     return result
 
 def rsi(values, period=14):
-    gains, losses_ = [], []
+    gains = []
+    losses_ = []
     for i in range(1, len(values)):
         diff = values[i] - values[i - 1]
         gains.append(max(diff, 0))
@@ -59,7 +58,13 @@ async def run():
         url = ENDPOINTS[attempt % len(ENDPOINTS)]
         attempt += 1
         try:
-            async with websockets.connect(url, additional_headers=HEADERS) as ws:
+            async with websockets.connect(
+                url,
+                additional_headers=HEADERS,
+                ping_interval=20,
+                ping_timeout=10,
+                close_timeout=5,
+            ) as ws:
                 await ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
                 print("Connected to", url, flush=True)
                 print("Subscribed to", SYMBOL, flush=True)
@@ -91,7 +96,8 @@ async def run():
                     if tick_count % 20 == 0:
                         print(
                             f"Price: {price} High: {high} Low: {low} "
-                            f"RSI: {current_rsi:.1f} EMA50: {ema50:.2f} EMA200: {ema200:.2f} Mom60: {momentum:.2f}",
+                            f"RSI: {current_rsi:.1f} EMA50: {ema50:.2f} "
+                            f"EMA200: {ema200:.2f} Mom60: {momentum:.2f}",
                             flush=True,
                         )
 
@@ -154,7 +160,6 @@ async def run():
                             flush=True,
                         )
                         call_confirm = 0
-
                     elif put_confirm >= 25:
                         pending = {
                             "direction": "PUT",
@@ -171,6 +176,6 @@ async def run():
 
         except Exception as e:
             print("Reconnecting...", e, flush=True)
-            await asyncio.sleep(10)
+            await asyncio.sleep(5)
 
 asyncio.run(run())
