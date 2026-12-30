@@ -9,11 +9,11 @@ APP_ID = 16929
 EXPIRY = 300
 
 URLS = [
-    URLS = [
+    
     "wss://api.derivws.com/trading/v1/options/ws/public",
     "wss://api.derivws.com/trading/v1/options/ws/public",
 ]
-]
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0",
     "Origin": "https://app.deriv.com",
