@@ -12,10 +12,8 @@ COOLDOWN_SECONDS = 60
 
 ENDPOINTS = [
     "wss://api.derivws.com/trading/v1/options/ws/public",
-    f"wss://ws.derivws.com/websockets/v3?app_id=1089",
-    f"wss://ws.binaryws.com/websockets/v3?app_id=1089",
-]
-    
+    "wss://ws.derivws.com/websockets/v3?app_id=1089",
+    "wss://ws.binaryws.com/websockets/v3?app_id=1089",
 ]
 
 HEADERS = {
