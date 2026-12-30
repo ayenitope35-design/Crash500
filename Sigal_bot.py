@@ -6,16 +6,27 @@ from collections import deque
 import websockets
 
 SYMBOL = "1HZ100V"  # keep your symbol if different
-APP_ID = 1089
+APP_ID = 16929
 EXPIRY_SECONDS = 300
+
+ENDPOINTS = [
+    f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}",
+    f"wss://ws.binaryws.com/websockets/v3?app_id={APP_ID}",
+]
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
+    "Origin": "https://app.deriv.com",
+}
 
 prices = deque(maxlen=1000)
 tick_count = 0
 wins = 0
 losses = 0
-pending = None  # {"direction": "CALL"/"PUT", "entry": float, "expiry": float}
+pending = None
 call_confirm = 0
 put_confirm = 0
+attempt = 0
 
 def ema(values, period):
     k = 2 / (period + 1)
@@ -38,15 +49,17 @@ def rsi(values, period=14):
     return 100 - (100 / (1 + rs))
 
 async def run():
-    global tick_count, wins, losses, pending, call_confirm, put_confirm
+    global tick_count, wins, losses, pending
+    global call_confirm, put_confirm, attempt
 
     while True:
+        url = ENDPOINTS[attempt % len(ENDPOINTS)]
+        attempt += 1
         try:
-            async with websockets.connect(
-                f"wss://ws.binaryws.com/websockets/v3?app_id={APP_ID}"
-            ) as ws:
+            async with websockets.connect(url, additional_headers=HEADERS) as ws:
                 await ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
-                print("Connected, subscribed to", SYMBOL, flush=True)
+                print("Connected to", url, flush=True)
+                print("Subscribed to", SYMBOL, flush=True)
 
                 async for message in ws:
                     data = json.loads(message)
@@ -77,7 +90,6 @@ async def run():
                             flush=True,
                         )
 
-                    # Check pending result
                     if pending and time.time() >= pending["expiry"]:
                         entry = pending["entry"]
                         direction = pending["direction"]
@@ -101,55 +113,7 @@ async def run():
                     if pending:
                         continue
 
-                    # Filters
-                    buffer = price * 0.00015          # 0.015% beyond the level
-                    range_size = high - low
-                    range_ok = range_size > price * 0.001  # skip tight ranges
+                    buffer = price * 0.00015
+                    range_ok = (high - low) > price * 0.001
                     uptrend = price > ema200 and ema50 > ema200
-                    downtrend = price < ema200 and ema50 < ema200
-
-                    call_setup = (
-                        range_ok and uptrend
-                        and price > high + buffer
-                        and 55 <= current_rsi <= 75
-                    )
-                    put_setup = (
-                        range_ok and downtrend
-                        and price < low - buffer
-                        and 25 <= current_rsi <= 45
-                    )
-
-                    call_confirm = call_confirm + 1 if call_setup else 0
-                    put_confirm = put_confirm + 1 if put_setup else 0
-
-                    if call_confirm >= 15:
-                        pending = {
-                            "direction": "CALL",
-                            "entry": price,
-                            "expiry": time.time() + EXPIRY_SECONDS,
-                        }
-                        print(
-                            f"CALL BREAKOUT signal | Price: {price} | High: {high} | "
-                            f"Low: {low} | RSI: {current_rsi:.1f} | EMA50: {ema50:.2f} | EMA200: {ema200:.2f}",
-                            flush=True,
-                        )
-                        call_confirm = 0
-
-                    elif put_confirm >= 15:
-                        pending = {
-                            "direction": "PUT",
-                            "entry": price,
-                            "expiry": time.time() + EXPIRY_SECONDS,
-                        }
-                        print(
-                            f"PUT BREAKOUT signal | Price: {price} | High: {high} | "
-                            f"Low: {low} | RSI: {current_rsi:.1f} | EMA50: {ema50:.2f} | EMA200: {ema200:.2f}",
-                            flush=True,
-                        )
-                        put_confirm = 0
-
-        except Exception as e:
-            print("Reconnecting...", e, flush=True)
-            await asyncio.sleep(3)
-
-asyncio.run(run())
+                    downtrend = price < ema200 and ema50 < ema
