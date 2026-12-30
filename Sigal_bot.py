@@ -110,4 +110,5 @@ async def run():
             print(f"Disconnected: {e}. Reconnecting in 5 seconds...", flush=True)
             await asyncio.sleep(5)
 
-if __name__ == "__main
+if __name__ == "__main__":
+    asyncio.run(run())
