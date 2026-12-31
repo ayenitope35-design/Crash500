@@ -1,181 +1,233 @@
-
 import asyncio
 import json
-import time
+import math
+import os
 from collections import deque
 
 import websockets
 
+# ================= SETTINGS =================
 SYMBOL = "1HZ100V"
-EXPIRY_SECONDS = 300
-COOLDOWN_SECONDS = 60
+APP_ID = os.getenv("DERIV_APP_ID", "1089")
+WS_URL = f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}"
 
-ENDPOINTS = [
-    "wss://api.derivws.com/trading/v1/options/ws/public",
-]
+LOOKBACK = 150          # was 301
+EXCLUDE_RECENT = 10     # do not include newest ticks in high/low
+CONFIRM_TICKS = 8       # was 25
+EXPIRY_TICKS = 60
+COOLDOWN_TICKS = 120
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
-    "Origin": "https://app.deriv.com",
-}
+EMA_FAST = 20
+EMA_SLOW = 50
+RSI_PERIOD = 14
 
-prices = deque(maxlen=1000)
+CALL_RSI_MIN = 52
+CALL_RSI_MAX = 78
+PUT_RSI_MIN = 22
+PUT_RSI_MAX = 48
+
+BUFFER_MULTIPLIER = 0.35  # breakout buffer based on recent volatility
+# ============================================
+
+prices = deque(maxlen=500)
 tick_count = 0
-wins = 0
-losses = 0
-pending = None
-call_confirm = 0
-put_confirm = 0
-attempt = 0
+
+candidate = None        # "CALL" or "PUT"
+candidate_count = 0
+candidate_level = None
+
+pending = None          # paper trade waiting for expiry
 cooldown_until = 0
 
+wins = 0
+losses = 0
+
 def ema(values, period):
+    if len(values) < period:
+        return None
     k = 2 / (period + 1)
-    result = values[0]
-    for v in values:
-        result = v * k + result * (1 - k)
+    result = sum(values[:period]) / period
+    for value in values[period:]:
+        result = value * k + result * (1 - k)
     return result
 
 def rsi(values, period=14):
+    if len(values) <= period:
+        return None
     gains = []
-    losses_ = []
+    losses_list = []
     for i in range(1, len(values)):
-        diff = values[i] - values[i - 1]
-        gains.append(max(diff, 0))
-        losses_.append(max(-diff, 0))
+        change = values[i] - values[i - 1]
+        gains.append(max(change, 0))
+        losses_list.append(max(-change, 0))
+
     avg_gain = sum(gains[-period:]) / period
-    avg_loss = sum(losses_[-period:]) / period
+    avg_loss = sum(losses_list[-period:]) / period
+
     if avg_loss == 0:
         return 100.0
     rs = avg_gain / avg_loss
     return 100 - (100 / (1 + rs))
 
+def volatility_buffer(values):
+    if len(values) < 30:
+        return 0.5
+    changes = [abs(values[i] - values[i - 1]) for i in range(1, len(values))]
+    avg_change = sum(changes[-50:]) / min(50, len(changes))
+    return max(0.30, avg_change * BUFFER_MULTIPLIER * 10)
+
+def reset_candidate():
+    global candidate, candidate_count, candidate_level
+    candidate = None
+    candidate_count = 0
+    candidate_level = None
+
+async def handle_price(price):
+    global tick_count, candidate, candidate_count, candidate_level
+    global pending, cooldown_until, wins, losses
+
+    prices.append(price)
+    tick_count += 1
+    values = list(prices)
+
+    # Check paper trade result
+    if pending and tick_count >= pending["expiry_tick"]:
+        direction = pending["direction"]
+        entry = pending["entry"]
+
+        won = price > entry if direction == "CALL" else price < entry
+        if won:
+            wins += 1
+            result = "WIN"
+        else:
+            losses += 1
+            result = "LOSS"
+
+        print(
+            f"RESULT {result} | {direction} | Entry: {entry:.2f} | "
+            f"Exit: {price:.2f} | Wins: {wins} Losses: {losses}",
+            flush=True,
+        )
+        pending = None
+        cooldown_until = tick_count + COOLDOWN_TICKS
+        reset_candidate()
+
+    if len(values) < LOOKBACK + EXCLUDE_RECENT:
+        if tick_count % 20 == 0:
+            print(
+                f"Warming up {len(values)}/{LOOKBACK + EXCLUDE_RECENT} "
+                f"Price: {price:.2f}",
+                flush=True,
+            )
+        return
+
+    # Previous range, excluding newest ticks
+    range_values = values[-(LOOKBACK + EXCLUDE_RECENT):-EXCLUDE_RECENT]
+    high = max(range_values)
+    low = min(range_values)
+
+    fast = ema(values, EMA_FAST)
+    slow = ema(values, EMA_SLOW)
+    current_rsi = rsi(values, RSI_PERIOD)
+    buffer_value = volatility_buffer(values)
+
+    if tick_count % 20 == 0:
+        print(
+            f"Price: {price:.2f} | High: {high:.2f} | Low: {low:.2f} | "
+            f"EMA20: {fast:.2f} | EMA50: {slow:.2f} | "
+            f"RSI: {current_rsi:.1f} | Buffer: {buffer_value:.2f} | "
+            f"Candidate: {candidate} {candidate_count}/{CONFIRM_TICKS}",
+            flush=True,
+        )
+
+    if pending or tick_count < cooldown_until:
+        return
+
+    call_setup = (
+        price > high + buffer_value
+        and fast > slow
+        and CALL_RSI_MIN <= current_rsi <= CALL_RSI_MAX
+    )
+
+    put_setup = (
+        price < low - buffer_value
+        and fast < slow
+        and PUT_RSI_MIN <= current_rsi <= PUT_RSI_MAX
+    )
+
+    if call_setup:
+        if candidate == "CALL":
+            candidate_count += 1
+        else:
+            candidate = "CALL"
+            candidate_count = 1
+            candidate_level = high
+    elif put_setup:
+        if candidate == "PUT":
+            candidate_count += 1
+        else:
+            candidate = "PUT"
+            candidate_count = 1
+            candidate_level = low
+    else:
+        # Small pullback should not immediately kill a real breakout.
+        # Only reset if price returns well inside the range.
+        if candidate == "CALL" and price < candidate_level:
+            reset_candidate()
+        elif candidate == "PUT" and price > candidate_level:
+            reset_candidate()
+        return
+
+    if candidate_count >= CONFIRM_TICKS:
+        direction = candidate
+        pending = {
+            "direction": direction,
+            "entry": price,
+            "expiry_tick": tick_count + EXPIRY_TICKS,
+        }
+        print(
+            f"{direction} BREAKOUT | Entry: {price:.2f} | "
+            f"Level: {candidate_level:.2f} | RSI: {current_rsi:.1f} | "
+            f"Expiry: {EXPIRY_TICKS} ticks",
+            flush=True,
+        )
+        reset_candidate()
+
 async def run():
-    global tick_count, wins, losses, pending
-    global call_confirm, put_confirm, attempt, cooldown_until
+    print("V3 looser filters active", flush=True)
+    print(
+        f"Symbol: {SYMBOL} | Lookback: {LOOKBACK} | "
+        f"Confirm: {CONFIRM_TICKS} ticks",
+        flush=True,
+    )
 
     while True:
-        url = ENDPOINTS[attempt % len(ENDPOINTS)]
-        attempt += 1
         try:
+            print(f"Connecting to {WS_URL}", flush=True)
             async with websockets.connect(
-                url,
-                additional_headers=HEADERS,
+                WS_URL,
                 ping_interval=20,
-                ping_timeout=10,
+                ping_timeout=20,
                 close_timeout=5,
             ) as ws:
+                print("Connected", flush=True)
                 await ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
-                print("Connected to", url, flush=True)
-                print("Subscribed to", SYMBOL, flush=True)
-                print("V2 tighter filters active", flush=True)
+                print(f"Subscribed to {SYMBOL}", flush=True)
 
                 async for message in ws:
                     data = json.loads(message)
-                    if "tick" not in data:
+
+                    if "error" in data:
+                        print(f"Deriv error: {data['error']}", flush=True)
                         continue
 
-                    price = float(data["tick"]["quote"])
-                    prices.append(price)
-                    tick_count += 1
-
-                    if len(prices) < 301:
-                        if tick_count % 20 == 0:
-                            print(f"Warming up {len(prices)}/301 Price: {price}", flush=True)
-                        continue
-
-                    history = list(prices)
-                    previous = history[:-1]
-                    high = max(previous[-300:])
-                    low = min(previous[-300:])
-                    current_rsi = rsi(history)
-                    ema50 = ema(history[-300:], 50)
-                    ema200 = ema(history[-300:], 200)
-                    momentum = price - history[-60]
-
-                    if tick_count % 20 == 0:
-                        print(
-                            f"Price: {price} High: {high} Low: {low} "
-                            f"RSI: {current_rsi:.1f} EMA50: {ema50:.2f} "
-                            f"EMA200: {ema200:.2f} Mom60: {momentum:.2f}",
-                            flush=True,
-                        )
-
-                    if pending and time.time() >= pending["expiry"]:
-                        entry = pending["entry"]
-                        direction = pending["direction"]
-                        won = price > entry if direction == "CALL" else price < entry
-                        if won:
-                            wins += 1
-                        else:
-                            losses += 1
-                        total = wins + losses
-                        print(
-                            f"RESULT: {direction} {'WIN' if won else 'LOSS'} "
-                            f"entry {entry} exit {price} | Wins {wins} Losses {losses} | "
-                            f"Win rate {wins / total * 100:.1f}%",
-                            flush=True,
-                        )
-                        pending = None
-                        call_confirm = 0
-                        put_confirm = 0
-                        cooldown_until = time.time() + COOLDOWN_SECONDS
-                        continue
-
-                    if pending or time.time() < cooldown_until:
-                        continue
-
-                    buffer = price * 0.00030
-                    range_ok = (high - low) > price * 0.0012
-                    uptrend = price > ema200 and ema50 > ema200
-                    downtrend = price < ema200 and ema50 < ema200
-                    not_overextended = abs(price - ema50) < price * 0.004
-
-                    call_setup = (
-                        range_ok and uptrend and not_overextended
-                        and price > high + buffer
-                        and 58 <= current_rsi <= 68
-                        and momentum > 0
-                    )
-                    put_setup = (
-                        range_ok and downtrend and not_overextended
-                        and price < low - buffer
-                        and 32 <= current_rsi <= 42
-                        and momentum < 0
-                    )
-
-                    call_confirm = call_confirm + 1 if call_setup else 0
-                    put_confirm = put_confirm + 1 if put_setup else 0
-
-                    if call_confirm >= 25:
-                        pending = {
-                            "direction": "CALL",
-                            "entry": price,
-                            "expiry": time.time() + EXPIRY_SECONDS,
-                        }
-                        print(
-                            f"CALL BREAKOUT signal | Price: {price} | High: {high} | "
-                            f"Low: {low} | RSI: {current_rsi:.1f} | "
-                            f"EMA50: {ema50:.2f} | EMA200: {ema200:.2f}",
-                            flush=True,
-                        )
-                        call_confirm = 0
-                    elif put_confirm >= 25:
-                        pending = {
-                            "direction": "PUT",
-                            "entry": price,
-                            "expiry": time.time() + EXPIRY_SECONDS,
-                        }
-                        print(
-                            f"PUT BREAKOUT signal | Price: {price} | High: {high} | "
-                            f"Low: {low} | RSI: {current_rsi:.1f} | "
-                            f"EMA50: {ema50:.2f} | EMA200: {ema200:.2f}",
-                            flush=True,
-                        )
-                        put_confirm = 0
+                    tick = data.get("tick")
+                    if tick and "quote" in tick:
+                        await handle_price(float(tick["quote"]))
 
         except Exception as e:
-            print("Reconnecting...", e, flush=True)
-            await asyncio.sleep(5)
+            print(f"Reconnecting... {e}", flush=True)
+            await asyncio.sleep(3)
 
-asyncio.run(run())
+if __name__ == "__main__":
+    asyncio.run(run())
