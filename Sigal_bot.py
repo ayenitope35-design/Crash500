@@ -163,14 +163,13 @@ async def handle_price(price):
         and PUT_RSI_MIN <= current_rsi <= PUT_RSI_MAX
     )
 
-    if call_setup:
+        if call_setup:
         if candidate == "CALL":
             candidate_count += 1
         else:
             candidate = "CALL"
             candidate_count = 1
             candidate_level = high
-
     elif put_setup:
         if candidate == "PUT":
             candidate_count += 1
@@ -178,11 +177,7 @@ async def handle_price(price):
             candidate = "PUT"
             candidate_count = 1
             candidate_level = low
-
     else:
-        if candidate == "CALL" and price < candidate_level:
-            reset_candidate()
-            else:
         if candidate == "CALL" and price < candidate_level:
             reset_candidate()
         elif candidate == "PUT" and price > candidate_level:
