@@ -79,8 +79,8 @@ def handle_price(price):
         print(f"Price: {price:.2f} | High: {high:.2f} | Low: {low:.2f} | EMA20: {fast:.2f} | EMA50: {slow:.2f} | RSI: {current_rsi:.1f} | Buffer: {buffer_value:.2f} | Candidate: {candidate} {candidate_count}/{CONFIRM_TICKS}", flush=True)
     if pending is not None or tick_count < cooldown_until:
         return
-    call_setup = price > high + buffer_value and fast > slow and 52 <= current_rsi <= 78
-    put_setup = price < low - buffer_value and fast < slow and 22 <= current_rsi <= 48
+    call_setup = price > high + buffer_value and fast > slow and 52 <= current_rsi <= 70
+    put_setup = price < low - buffer_value and fast < slow and 40 <= current_rsi <= 48
     direction = "CALL" if call_setup else "PUT" if put_setup else None
     if direction is None:
         if candidate == "CALL" and price < candidate_level:
