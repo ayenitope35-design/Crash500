@@ -116,12 +116,12 @@ async def run():
                     call_setup = (
                         uptrend
                         and price >= high - buffer
-                        and 52 <= current_rsi <= 70
+                        and 55 <= current_rsi <= 70
                     )
                     put_setup = (
                         downtrend
                         and price <= low + buffer
-                        and 30 <= current_rsi <= 48
+                        and 30 <= current_rsi <= 45
                     )
 
                     # NEW: small decay instead of full reset
