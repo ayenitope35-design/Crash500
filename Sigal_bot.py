@@ -5,30 +5,25 @@ from collections import deque
 
 import websockets
 
-SYMBOL = "1HZ100V"  # change this if your symbol is different
+SYMBOL = "1HZ100V"
 APP_ID = 16929
-EXPIRY_SECONDS = 300
-CONFIRM_NEEDED = 8
+EXPIRIES = [60, 180, 300]  # test 1, 3 and 5 minutes together
 
 ENDPOINTS = [
-    "wss://api.derivws.com/trading/v1/options/ws/public",
+    f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}",
+    f"wss://ws.binaryws.com/websockets/v3?app_id={APP_ID}",
 ]
-
-
-
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
     "Origin": "https://app.deriv.com",
 }
 
-prices = deque(maxlen=1000)
-tick_count = 0
-wins = 0
-losses = 0
-pending = None
-candidate_direction = None
-candidate_count = 0
+candles = deque(maxlen=300)       # closed 1-minute candles
+current = None                    # candle still forming
+pending = []                      # shadow trades being checked
+stats = {e: {"wins": 0, "losses": 0} for e in EXPIRIES}
+last_signal_candle = None
 attempt = 0
 
 def ema(values, period):
@@ -38,136 +33,151 @@ def ema(values, period):
         result = v * k + result * (1 - k)
     return result
 
-def rsi(values, period=14):
-    gains, losses_ = [], []
-    for i in range(1, len(values)):
-        diff = values[i] - values[i - 1]
+def rsi(closes, period=14):
+    if len(closes) < period + 1:
+        return None
+    gains, losses = [], []
+    for i in range(1, len(closes)):
+        diff = closes[i] - closes[i - 1]
         gains.append(max(diff, 0))
-        losses_.append(max(-diff, 0))
+        losses.append(max(-diff, 0))
     avg_gain = sum(gains[-period:]) / period
-    avg_loss = sum(losses_[-period:]) / period
+    avg_loss = sum(losses[-period:]) / period
     if avg_loss == 0:
         return 100.0
-    rs = avg_gain / avg_loss
-    return 100 - (100 / (1 + rs))
+    return 100 - (100 / (1 + avg_gain / avg_loss))
+
+def check_pending(price):
+    now = time.time()
+    for trade in list(pending):
+        if now < trade["expiry_time"]:
+            continue
+        expiry = trade["expiry"]
+        won = price > trade["entry"] if trade["direction"] == "CALL" else price < trade["entry"]
+        stats[expiry]["wins" if won else "losses"] += 1
+        w, l = stats[expiry]["wins"], stats[expiry]["losses"]
+        print(
+            f"RESULT {expiry // 60}m: {trade['direction']} {'WIN' if won else 'LOSS'} "
+            f"entry {trade['entry']} exit {price} | Wins {w} Losses {l} | "
+            f"Win rate {w / (w + l) * 100:.1f}%",
+            flush=True,
+        )
+        pending.remove(trade)
+
+def check_signal(entry_price):
+    global last_signal_candle
+    if len(candles) < 60:
+        return
+    candle_time = candles[-1]["epoch"]
+    if candle_time == last_signal_candle:
+        return
+
+    closes = [c["close"] for c in candles]
+    ema20 = ema(closes[-60:], 20)
+    ema50 = ema(closes[-60:], 50)
+    r_now = rsi(closes)
+    r_prev = rsi(closes[:-1])
+    last = candles[-1]
+    prev = candles[-2]
+
+    print(
+        f"Candle close {last['close']} EMA20 {ema20:.2f} EMA50 {ema50:.2f} RSI {r_now:.1f}",
+        flush=True,
+    )
+
+    # CALL: uptrend, pullback touched EMA20 area, bullish rejection back above it
+    call_setup = (
+        ema20 > ema50
+        and last["close"] > ema50
+        and prev["low"] <= ema20 * 1.0005
+        and last["close"] > ema20
+        and last["close"] > last["open"]
+        and 45 <= r_now <= 65
+        and r_now > r_prev
+    )
+
+    # PUT: downtrend, pullback touched EMA20 area, bearish rejection back below it
+    put_setup = (
+        ema20 < ema50
+        and last["close"] < ema50
+        and prev["high"] >= ema20 * 0.9995
+        and last["close"] < ema20
+        and last["close"] < last["open"]
+        and 35 <= r_now <= 55
+        and r_now < r_prev
+    )
+
+    direction = "CALL" if call_setup else "PUT" if put_setup else None
+    if not direction:
+        return
+
+    last_signal_candle = candle_time
+    for expiry in EXPIRIES:
+        pending.append({
+            "direction": direction,
+            "entry": entry_price,
+            "expiry": expiry,
+            "expiry_time": time.time() + expiry,
+        })
+    print(f"{direction} PULLBACK signal | Price {entry_price} | RSI {r_now:.1f} | Checking 1m, 3m, 5m", flush=True)
 
 async def run():
-    global tick_count, wins, losses, pending
-    global candidate_direction, candidate_count, attempt
-
+    global current, attempt
     while True:
         url = ENDPOINTS[attempt % len(ENDPOINTS)]
         attempt += 1
         try:
             async with websockets.connect(url, additional_headers=HEADERS) as ws:
+                # Load past 1-minute candles first so we no wait 60 minutes
+                await ws.send(json.dumps({
+                    "ticks_history": SYMBOL,
+                    "style": "candles",
+                    "granularity": 60,
+                    "count": 200,
+                    "end": "latest",
+                }))
                 await ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
                 print("Connected to", url, flush=True)
-                print("Subscribed to", SYMBOL, flush=True)
 
                 async for message in ws:
                     data = json.loads(message)
+
+                    if "candles" in data:
+                        candles.clear()
+                        for c in data["candles"]:
+                            candles.append({
+                                "epoch": int(c["epoch"]),
+                                "open": float(c["open"]),
+                                "high": float(c["high"]),
+                                "low": float(c["low"]),
+                                "close": float(c["close"]),
+                            })
+                        print(f"Loaded {len(candles)} past candles", flush=True)
+                        continue
+
                     if "tick" not in data:
                         continue
 
-                    price = float(data["tick"]["quote"])
-                    prices.append(price)
-                    tick_count += 1
+                    tick = data["tick"]
+                    price = float(tick["quote"])
+                    epoch = int(tick["epoch"])
+                    minute = epoch - (epoch % 60)
 
-                    if len(prices) < 301:
-                        if tick_count % 20 == 0:
-                            print(f"Warming up {len(prices)}/301 Price: {price}", flush=True)
-                        continue
+                    check_pending(price)
 
-                    history = list(prices)
-                    previous = history[:-1]
-                    high = max(previous[-300:])
-                    low = min(previous[-300:])
-                    current_rsi = rsi(history)
-                    ema20 = ema(history[-300:], 20)
-                    ema50 = ema(history[-300:], 50)
-                    buffer = price * 0.0005
-
-                    if pending and time.time() >= pending["expiry"]:
-                        entry = pending["entry"]
-                        direction = pending["direction"]
-                        won = price > entry if direction == "CALL" else price < entry
-                        if won:
-                            wins += 1
-                        else:
-                            losses += 1
-                        total = wins + losses
-                        print(
-                            f"RESULT: {direction} {'WIN' if won else 'LOSS'} "
-                            f"entry {entry} exit {price} | Wins {wins} Losses {losses} | "
-                            f"Win rate {wins / total * 100:.1f}%",
-                            flush=True,
-                        )
-                        pending = None
-                        candidate_direction = None
-                        candidate_count = 0
-                        continue
-
-                    if pending:
-                        continue
-
-                    uptrend = ema20 > ema50 and price > ema20
-                    downtrend = ema20 < ema50 and price < ema20
-
-                    call_setup = (
-                        uptrend
-                        and price >= high - buffer
-                        and 55 <= current_rsi <= 70
-                    )
-                    put_setup = (
-                        downtrend
-                        and price <= low + buffer
-                        and 30 <= current_rsi <= 45
-                    )
-
-                    # NEW: small decay instead of full reset
-                    if call_setup:
-                        if candidate_direction != "CALL":
-                            candidate_direction = "CALL"
-                            candidate_count = 0
-                        candidate_count += 1
-                    elif put_setup:
-                        if candidate_direction != "PUT":
-                            candidate_direction = "PUT"
-                            candidate_count = 0
-                        candidate_count += 1
+                    if current is None:
+                        current = {"epoch": minute, "open": price, "high": price, "low": price, "close": price}
+                    elif minute > current["epoch"]:
+                        candles.append(current)
+                        current = {"epoch": minute, "open": price, "high": price, "low": price, "close": price}
+                        check_signal(price)
                     else:
-                        candidate_count = max(0, candidate_count - 1)
-                        if candidate_count == 0:
-                            candidate_direction = None
-
-                    if tick_count % 5 == 0:
-                        candidate_text = candidate_direction if candidate_direction else "None"
-                        print(
-                            f"Price: {price:.2f} | High: {high:.2f} Low: {low:.2f} "
-                            f"Buffer: {buffer:.2f} | EMA20: {ema20:.2f} EMA50: {ema50:.2f} | "
-                            f"RSI: {current_rsi:.1f} | Candidate: {candidate_text} "
-                            f"{candidate_count}/{CONFIRM_NEEDED}",
-                            flush=True,
-                        )
-
-                    # Only enter if setup is still true on the final tick
-                    if candidate_count >= CONFIRM_NEEDED and (call_setup or put_setup):
-                        direction = candidate_direction
-                        pending = {
-                            "direction": direction,
-                            "entry": price,
-                            "expiry": time.time() + EXPIRY_SECONDS,
-                        }
-                        print(
-                            f"{direction} BREAKOUT signal | Price: {price} | "
-                            f"High: {high} | Low: {low} | RSI: {current_rsi:.1f}",
-                            flush=True,
-                        )
-                        candidate_direction = None
-                        candidate_count = 0
+                        current["high"] = max(current["high"], price)
+                        current["low"] = min(current["low"], price)
+                        current["close"] = price
 
         except Exception as e:
             print("Reconnecting...", e, flush=True)
-            await asyncio.sleep(5)
+            await asyncio.sleep(10)
 
 asyncio.run(run())
