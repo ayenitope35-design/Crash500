@@ -13,6 +13,7 @@ CONFIRM_NEEDED = 8
 ENDPOINTS = [
     "wss://api.derivws.com/trading/v1/options/ws/public",
 ]
+]
 
 ]
 
