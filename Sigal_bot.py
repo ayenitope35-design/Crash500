@@ -182,4 +182,9 @@ async def handle_price(price):
     else:
         if candidate == "CALL" and price < candidate_level:
             reset_candidate()
-        elif candidate == "PUT" and price >
+            else:
+        if candidate == "CALL" and price < candidate_level:
+            reset_candidate()
+        elif candidate == "PUT" and price > candidate_level:
+            reset_candidate()
+        return
