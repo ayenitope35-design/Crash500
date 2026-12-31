@@ -1,6 +1,5 @@
 import asyncio
 import json
-import math
 import os
 from collections import deque
 
@@ -8,12 +7,11 @@ import websockets
 
 # ================= SETTINGS =================
 SYMBOL = "1HZ100V"
-APP_ID = os.getenv("DERIV_APP_ID", "1089")
-WS_URL = f"wss://api.derivws.com/websockets/v3?app_id={APP_ID}"
+WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 
-LOOKBACK = 150          # was 301
-EXCLUDE_RECENT = 10     # do not include newest ticks in high/low
-CONFIRM_TICKS = 8       # was 25
+LOOKBACK = 150
+EXCLUDE_RECENT = 10
+CONFIRM_TICKS = 8
 EXPIRY_TICKS = 60
 COOLDOWN_TICKS = 120
 
@@ -26,17 +24,17 @@ CALL_RSI_MAX = 78
 PUT_RSI_MIN = 22
 PUT_RSI_MAX = 48
 
-BUFFER_MULTIPLIER = 0.35  # breakout buffer based on recent volatility
+BUFFER_MULTIPLIER = 0.35
 # ============================================
 
 prices = deque(maxlen=500)
 tick_count = 0
 
-candidate = None        # "CALL" or "PUT"
+candidate = None
 candidate_count = 0
 candidate_level = None
 
-pending = None          # paper trade waiting for expiry
+pending = None
 cooldown_until = 0
 
 wins = 0
@@ -54,8 +52,10 @@ def ema(values, period):
 def rsi(values, period=14):
     if len(values) <= period:
         return None
+
     gains = []
     losses_list = []
+
     for i in range(1, len(values)):
         change = values[i] - values[i - 1]
         gains.append(max(change, 0))
@@ -66,14 +66,21 @@ def rsi(values, period=14):
 
     if avg_loss == 0:
         return 100.0
+
     rs = avg_gain / avg_loss
     return 100 - (100 / (1 + rs))
 
 def volatility_buffer(values):
     if len(values) < 30:
         return 0.5
-    changes = [abs(values[i] - values[i - 1]) for i in range(1, len(values))]
-    avg_change = sum(changes[-50:]) / min(50, len(changes))
+
+    changes = [
+        abs(values[i] - values[i - 1])
+        for i in range(1, len(values))
+    ]
+    recent = changes[-50:]
+    avg_change = sum(recent) / len(recent)
+
     return max(0.30, avg_change * BUFFER_MULTIPLIER * 10)
 
 def reset_candidate():
@@ -83,19 +90,20 @@ def reset_candidate():
     candidate_level = None
 
 async def handle_price(price):
-    global tick_count, candidate, candidate_count, candidate_level
+    global tick_count
+    global candidate, candidate_count, candidate_level
     global pending, cooldown_until, wins, losses
 
     prices.append(price)
     tick_count += 1
     values = list(prices)
 
-    # Check paper trade result
     if pending and tick_count >= pending["expiry_tick"]:
         direction = pending["direction"]
         entry = pending["entry"]
 
         won = price > entry if direction == "CALL" else price < entry
+
         if won:
             wins += 1
             result = "WIN"
@@ -108,6 +116,7 @@ async def handle_price(price):
             f"Exit: {price:.2f} | Wins: {wins} Losses: {losses}",
             flush=True,
         )
+
         pending = None
         cooldown_until = tick_count + COOLDOWN_TICKS
         reset_candidate()
@@ -121,7 +130,6 @@ async def handle_price(price):
             )
         return
 
-    # Previous range, excluding newest ticks
     range_values = values[-(LOOKBACK + EXCLUDE_RECENT):-EXCLUDE_RECENT]
     high = max(range_values)
     low = min(range_values)
@@ -162,6 +170,7 @@ async def handle_price(price):
             candidate = "CALL"
             candidate_count = 1
             candidate_level = high
+
     elif put_setup:
         if candidate == "PUT":
             candidate_count += 1
@@ -169,65 +178,8 @@ async def handle_price(price):
             candidate = "PUT"
             candidate_count = 1
             candidate_level = low
+
     else:
-        # Small pullback should not immediately kill a real breakout.
-        # Only reset if price returns well inside the range.
         if candidate == "CALL" and price < candidate_level:
             reset_candidate()
-        elif candidate == "PUT" and price > candidate_level:
-            reset_candidate()
-        return
-
-    if candidate_count >= CONFIRM_TICKS:
-        direction = candidate
-        pending = {
-            "direction": direction,
-            "entry": price,
-            "expiry_tick": tick_count + EXPIRY_TICKS,
-        }
-        print(
-            f"{direction} BREAKOUT | Entry: {price:.2f} | "
-            f"Level: {candidate_level:.2f} | RSI: {current_rsi:.1f} | "
-            f"Expiry: {EXPIRY_TICKS} ticks",
-            flush=True,
-        )
-        reset_candidate()
-
-async def run():
-    print("V3 looser filters active", flush=True)
-    print(
-        f"Symbol: {SYMBOL} | Lookback: {LOOKBACK} | "
-        f"Confirm: {CONFIRM_TICKS} ticks",
-        flush=True,
-    )
-
-    while True:
-        try:
-            print(f"Connecting to {WS_URL}", flush=True)
-            async with websockets.connect(
-                WS_URL,
-                ping_interval=20,
-                ping_timeout=20,
-                close_timeout=5,
-            ) as ws:
-                print("Connected", flush=True)
-                await ws.send(json.dumps({"ticks": SYMBOL, "subscribe": 1}))
-                print(f"Subscribed to {SYMBOL}", flush=True)
-
-                async for message in ws:
-                    data = json.loads(message)
-
-                    if "error" in data:
-                        print(f"Deriv error: {data['error']}", flush=True)
-                        continue
-
-                    tick = data.get("tick")
-                    if tick and "quote" in tick:
-                        await handle_price(float(tick["quote"]))
-
-        except Exception as e:
-            print(f"Reconnecting... {e}", flush=True)
-            await asyncio.sleep(3)
-
-if __name__ == "__main__":
-    asyncio.run(run())
+        elif candidate == "PUT" and price >
