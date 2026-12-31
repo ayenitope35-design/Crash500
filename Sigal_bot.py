@@ -5,13 +5,13 @@ from collections import deque
 
 import websockets
 
-SYMBOL = "1HZ100V"
+SYMBOL = "CRASH 500"
 APP_ID = 16929
 EXPIRIES = [60, 180, 300]  # test 1, 3 and 5 minutes together
 
 ENDPOINTS = [
-    f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}",
-    f"wss://ws.binaryws.com/websockets/v3?app_id={APP_ID}",
+    "wss://api.derivws.com/trading/v1/options/ws/public",
+]
 ]
 
 HEADERS = {
