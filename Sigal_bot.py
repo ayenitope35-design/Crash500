@@ -9,7 +9,7 @@ import websockets
 # ================= SETTINGS =================
 SYMBOL = "1HZ100V"
 APP_ID = os.getenv("DERIV_APP_ID", "1089")
-WS_URL = f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}"
+WS_URL = f"wss://api.derivws.com/websockets/v3?app_id={APP_ID}"
 
 LOOKBACK = 150          # was 301
 EXCLUDE_RECENT = 10     # do not include newest ticks in high/low
