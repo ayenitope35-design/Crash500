@@ -13,9 +13,9 @@ CONFIRM_NEEDED = 8
 ENDPOINTS = [
     "wss://api.derivws.com/trading/v1/options/ws/public",
 ]
-]
 
-]
+
+
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
