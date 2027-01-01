@@ -29,68 +29,43 @@ def rsi(values, period=14):
     rs = (gains / period) / (losses / period)
     return 100 - (100 / (1 + rs))
 
-def get_signal(closes, mode):
-    price = closes[-1]
+def get_signal(closes):
     e9 = ema(closes, 9)
     e21 = ema(closes, 21)
-    e50 = ema(closes, 50)
     r = rsi(closes)
-    if mode == 1:
-        buy = e9 > e21 and r < 70
-        sell = e9 < e21 and r > 30
-    elif mode == 2:
-        buy = e9 > e21 and price > e50 and r < 70
-        sell = e9 < e21 and price < e50 and r > 30
-    elif mode == 3:
-        buy = e9 > e21 and price > e50 and 50 < r < 70
-        sell = e9 < e21 and price < e50 and 30 < r < 50
-    elif mode == 4:
-        buy = e9 > e21 and 45 < r < 65
-        sell = e9 < e21 and 35 < r < 55
-    else:
-        buy = price > e21 and price > e50 and 50 < r < 70
-        sell = price < e21 and price < e50 and 30 < r < 50
-    if buy:
+    if e9 > e21 and r < 70:
         return "BUY"
-    if sell:
+    if e9 < e21 and r > 30:
         return "SELL"
     return "NO SIGNAL"
-
-def test_mode(closes, mode):
-    wins = 0
-    losses = 0
-    for step in range(50, 0, -1):
-        end = len(closes) - step * 4
-        past = closes[:end]
-        s = get_signal(past, mode)
-        entry = past[-1]
-        exit_price = closes[end + 3]
-        if s == "BUY":
-            if exit_price > entry:
-                wins += 1
-            else:
-                losses += 1
-        elif s == "SELL":
-            if exit_price < entry:
-                wins += 1
-            else:
-                losses += 1
-    return wins, losses
 
 def main():
     closes = get_candles()
     print(SYMBOL, "Price:", round(closes[-1], 2))
-    print("Testing last 50 signals...")
-    best_mode = 1
-    best_score = -999
-    for mode in range(1, 6):
-        wins, losses = test_mode(closes, mode)
-        print("Mode", mode, "WIN:", wins, "LOSE:", losses)
-        if wins - losses > best_score:
-            best_score = wins - losses
-            best_mode = mode
-    print("Best Mode:", best_mode)
-    print("Signal Now:", get_signal(closes, best_mode))
+    print("Signal Now:", get_signal(closes))
+    print("--- 15min test, last 50 ---")
+    wins = 0
+    losses = 0
+    for step in range(50, 0, -1):
+        end = len(closes) - step
+        past = closes[:end]
+        s = get_signal(past)
+        entry = past[-1]
+        exit_price = closes[end]
+        if s == "BUY":
+            result = "WIN" if exit_price > entry else "LOSE"
+        elif s == "SELL":
+            result = "WIN" if exit_price < entry else "LOSE"
+        else:
+            result = "NO TRADE"
+        if result == "WIN":
+            wins += 1
+        elif result == "LOSE":
+            losses += 1
+        if step <= 10:
+            print(s, round(entry, 2), "->", round(exit_price, 2), result)
+    print("Total WIN:", wins)
+    print("Total LOSE:", losses)
 
 if __name__ == "__main__":
     main()
