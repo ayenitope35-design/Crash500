@@ -6,7 +6,7 @@ from collections import deque
 import websockets
 
 SYMBOL = "CRASH500"
-APP_ID = 16929
+APP_ID = 1089
 EXPIRIES = [60, 180]  # test 1 and 3 minutes together
 SIGNAL_COOLDOWN = 180  # wait 3 minutes before another signal
 
