@@ -124,4 +124,4 @@ async def run():
 ............await asyncio.sleep(10)
 asyncio.run(run())
 '''
-exec("\n".join(" "*(len(l)-len(l.lstrip(".")))+l.lstrip(".") for l in _c.splitlines()),globals())
+''';exec("\n".join(" "*(len(l)-len(l.lstrip(".")))+l.lstrip(".") for l in _c.splitlines()),globals())
