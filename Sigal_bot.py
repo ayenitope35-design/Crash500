@@ -8,13 +8,6 @@ def get_candles():
     data = json.loads(r.read().decode())
     return [float(x[4]) for x in data]
 
-def ema(values, period):
-    k = 2 / (period + 1)
-    e = values[0]
-    for v in values[1:]:
-        e = v * k + e * (1 - k)
-    return e
-
 def rsi(values, period=14):
     gains = 0
     losses = 0
@@ -29,47 +22,47 @@ def rsi(values, period=14):
     rs = (gains / period) / (losses / period)
     return 100 - (100 / (1 + rs))
 
-def crossover_signal(closes):
-    e9 = ema(closes, 9)
-    e21 = ema(closes, 21)
-    prev = closes[:-1]
-    pe9 = ema(prev, 9)
-    pe21 = ema(prev, 21)
+def reversal_signal(closes, low, high):
     r = rsi(closes)
-    if pe9 <= pe21 and e9 > e21 and r < 70:
+    if r < low:
         return "BUY"
-    if pe9 >= pe21 and e9 < e21 and r > 30:
+    if r > high:
         return "SELL"
     return "NO SIGNAL"
+
+def test_level(closes, low, high):
+    wins = 0
+    losses = 0
+    skip = 0
+    for step in range(100, 0, -1):
+        end = len(closes) - 4 - (step - 1) * 4
+        past = closes[:end]
+        s = reversal_signal(past, low, high)
+        entry = past[-1]
+        exit_price = closes[end + 3]
+        if s == "BUY":
+            if exit_price > entry:
+                wins += 1
+            else:
+                losses += 1
+        elif s == "SELL":
+            if exit_price < entry:
+                wins += 1
+            else:
+                losses += 1
+        else:
+            skip += 1
+    print("RSI", low, "/", high, "WIN:", wins, "LOSE:", losses, "SKIP:", skip)
 
 def main():
     closes = get_candles()
     print(SYMBOL, "Price:", round(closes[-1], 2))
-    print("Crossover Signal:", crossover_signal(closes))
-    print("--- Every candle, 1hr hold ---")
-    wins = 0
-    losses = 0
-    trades = 0
-    for end in range(len(closes) - 300, len(closes) - 4):
-        past = closes[:end]
-        s = crossover_signal(past)
-        if s == "NO SIGNAL":
-            continue
-        trades += 1
-        entry = past[-1]
-        exit_price = closes[end + 3]
-        if s == "BUY":
-            result = "WIN" if exit_price > entry else "LOSE"
-        else:
-            result = "WIN" if exit_price < entry else "LOSE"
-        if result == "WIN":
-            wins += 1
-        else:
-            losses += 1
-        print(s, round(entry, 2), "->", round(exit_price, 2), result)
-    print("Trades:", trades)
-    print("WIN:", wins)
-    print("LOSE:", losses)
+    print("RSI Now:", round(rsi(closes), 2))
+    print("--- Last 100, 1hr hold ---")
+    test_level(closes, 30, 70)
+    test_level(closes, 25, 75)
+    test_level(closes, 35, 65)
+    test_level(closes, 40, 60)
 
 if __name__ == "__main__":
     main()
