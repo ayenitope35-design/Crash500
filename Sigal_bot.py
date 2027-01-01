@@ -12,9 +12,12 @@ def send_telegram(text):
     urllib.request.urlopen(url, data=data, timeout=20)
 
 def get_candles():
-    url = "https://api.binance.com/api/v3/klines?symbol=" + SYMBOL + "&interval=15m&limit=100"
-        url = "https://data-api.binance.vision/api/v3/klines?symbol=" + SYMBOL + "&interval=15m&limit=100"
-        data = json.loads(r.read().decode())
+    url = "https://data-api.binance.vision/api/v3/klines?symbol=" + SYMBOL + "&interval=15m&limit=100"
+    r = urllib.request.urlopen(url, timeout=20)
+    data = json.loads(r.read().decode())
+    return [float(x[4]) for x in data]
+
+    
     return [float(x[4]) for x in data]
 
 def ema(values, period):
