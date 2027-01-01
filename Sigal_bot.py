@@ -1,6 +1,7 @@
 import json, urllib.request
 
 SYMBOL = "BTCUSDT"
+HOLD = 16
 
 def get_candles():
     url = "https://data-api.binance.vision/api/v3/klines?symbol=" + SYMBOL + "&interval=15m&limit=500"
@@ -43,15 +44,15 @@ def main():
     closes = get_candles()
     print(SYMBOL, "Price:", round(closes[-1], 2))
     print("Signal Now:", get_signal(closes))
-    print("--- 15min test, last 50 ---")
+    print("--- 4hr test, last 50 ---")
     wins = 0
     losses = 0
     for step in range(50, 0, -1):
-        end = len(closes) - step
+        end = len(closes) - HOLD - (step - 1) * 4
         past = closes[:end]
         s = get_signal(past)
         entry = past[-1]
-        exit_price = closes[end]
+        exit_price = closes[end + HOLD - 1]
         if s == "BUY":
             result = "WIN" if exit_price > entry else "LOSE"
         elif s == "SELL":
