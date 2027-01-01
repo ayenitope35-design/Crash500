@@ -47,9 +47,7 @@ def check_pending(price):
 ........print(f"RESULT {expiry//60}m: {trade['direction']} {signal_type} {'WIN' if won else 'LOSS'} entry {trade['entry']} exit {price} | Wins {w} Losses {l} | Win rate {w/(w+l)*100:.1f}%",flush=True)
 ........pending.remove(trade)
 '''
-exec("\n".join(" "*(len(l)-len(l.lstrip(".")))+l.lstrip(".") for l in _c.splitlines()),globals())_c=r'''
-globals())
-_c=r'''
+_c=r'''def check_signal():
 def check_signal(entry_price):
 ....global last_signal_candle
 ....if len(candles)<60:
