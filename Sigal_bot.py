@@ -1,15 +1,6 @@
-import urllib.request
-import urllib.parse
-import json
+import json, urllib.request
 
-BOT_TOKEN = "PUT_YOUR_BOT_TOKEN_HERE"
-CHAT_ID = "PUT_YOUR_CHAT_ID_HERE"
 SYMBOL = "BTCUSDT"
-
-def send_telegram(text):
-    url = "https://api.telegram.org/bot" + BOT_TOKEN + "/sendMessage"
-    data = urllib.parse.urlencode({"chat_id": CHAT_ID, "text": text}).encode()
-    urllib.request.urlopen(url, data=data, timeout=20)
 
 def get_candles():
     url = "https://data-api.binance.vision/api/v3/klines?symbol=" + SYMBOL + "&interval=15m&limit=100"
@@ -17,50 +8,61 @@ def get_candles():
     data = json.loads(r.read().decode())
     return [float(x[4]) for x in data]
 
-    
-    return [float(x[4]) for x in data]
-
 def ema(values, period):
     k = 2 / (period + 1)
-    result = values[0]
+    e = values[0]
     for v in values[1:]:
-        result = v * k + result * (1 - k)
-    return result
+        e = v * k + e * (1 - k)
+    return e
 
 def rsi(values, period=14):
     gains = 0
     losses = 0
     for i in range(-period, 0):
-        change = values[i] - values[i - 1]
-        if change > 0:
-            gains += change
+        diff = values[i] - values[i - 1]
+        if diff > 0:
+            gains += diff
         else:
-            losses -= change
+            losses -= diff
     if losses == 0:
         return 100
-    rs = gains / losses
+    rs = (gains / period) / (losses / period)
     return 100 - (100 / (1 + rs))
+
+def get_signal(closes):
+    e9 = ema(closes, 9)
+    e21 = ema(closes, 21)
+    r = rsi(closes)
+    if e9 > e21 and r < 70:
+        s = "BUY"
+    elif e9 < e21 and r > 30:
+        s = "SELL"
+    else:
+        s = "NO SIGNAL"
+    return s, e9, e21, r
 
 def main():
     closes = get_candles()
     price = closes[-1]
-    ema9 = ema(closes, 9)
-    ema21 = ema(closes, 21)
-    r = rsi(closes)
-    if ema9 > ema21 and r < 70:
-        signal = "BUY"
-    elif ema9 < ema21 and r > 30:
-        signal = "SELL"
+    signal, e9, e21, r = get_signal(closes)
+    past = closes[:-4]
+    past_signal, pe9, pe21, pr = get_signal(past)
+    entry = past[-1]
+    if past_signal == "BUY":
+        result = "WIN" if price > entry else "LOSE"
+    elif past_signal == "SELL":
+        result = "WIN" if price < entry else "LOSE"
     else:
-        signal = "NO SIGNAL"
-    text = SYMBOL + "\nPrice: " + str(round(price, 2)) + "\nEMA9: " + str(round(ema9, 2)) + "\nEMA21: " + str(round(ema21, 2)) + "\nRSI: " + str(round(r, 2)) + "\nSignal: " + signal
-    print(text)
-    
-#send_telegram(text)
+        result = "NO TRADE"
+    print(SYMBOL)
+    print("Price:", round(price, 2))
+    print("EMA9:", round(e9, 2))
+    print("EMA21:", round(e21, 2))
+    print("RSI:", round(r, 2))
+    print("Signal:", signal)
+    print("--- 1 hour ago ---")
+    print("Past Signal:", past_signal, "at", round(entry, 2))
+    print("Result:", result)
 
-
-
-
-
-
-main()
+if __name__ == "__main__":
+    main()
