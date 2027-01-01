@@ -7,7 +7,7 @@ import websockets
 
 SYMBOL = "CRASH500"
 APP_ID = 16929
-EXPIRIES = [60, 180, 300]  # test 1, 3 and 5 minutes together
+EXPIRIES = [60, 180, ]  # test 1, 3 and 5 minutes together
 
 ENDPOINTS = [
     "wss://api.derivws.com/trading/v1/options/ws/public",
