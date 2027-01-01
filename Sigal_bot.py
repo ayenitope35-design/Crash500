@@ -13,7 +13,7 @@ def send_telegram(text):
 
 def get_candles():
     url = "https://api.binance.com/api/v3/klines?symbol=" + SYMBOL + "&interval=15m&limit=100"
-    with urllib.request.urlopen(url, timeout=20) as r:
+        url = "https://data-api.binance.vision/api/v3/klines?symbol=" + SYMBOL + "&interval=15m&limit=100"
         data = json.loads(r.read().decode())
     return [float(x[4]) for x in data]
 
