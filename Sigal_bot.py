@@ -29,28 +29,40 @@ def rsi(values, period=14):
     rs = (gains / period) / (losses / period)
     return 100 - (100 / (1 + rs))
 
-def get_signal(closes, min_gap):
-    price = closes[-1]
+def normal_signal(closes):
     e9 = ema(closes, 9)
     e21 = ema(closes, 21)
     r = rsi(closes)
-    gap = abs(e9 - e21) / price * 100
-    if gap < min_gap:
-        return "NO TRADE"
     if e9 > e21 and r < 70:
         return "BUY"
     if e9 < e21 and r > 30:
         return "SELL"
     return "NO SIGNAL"
 
-def test_gap(closes, min_gap):
+def crossover_signal(closes):
+    e9 = ema(closes, 9)
+    e21 = ema(closes, 21)
+    prev = closes[:-1]
+    pe9 = ema(prev, 9)
+    pe21 = ema(prev, 21)
+    r = rsi(closes)
+    if pe9 <= pe21 and e9 > e21 and r < 70:
+        return "BUY"
+    if pe9 >= pe21 and e9 < e21 and r > 30:
+        return "SELL"
+    return "NO SIGNAL"
+
+def test_mode(closes, mode, name):
     wins = 0
     losses = 0
     skip = 0
-    for step in range(50, 0, -1):
+    for step in range(100, 0, -1):
         end = len(closes) - 4 - (step - 1) * 4
         past = closes[:end]
-        s = get_signal(past, min_gap)
+        if mode == "cross":
+            s = crossover_signal(past)
+        else:
+            s = normal_signal(past)
         entry = past[-1]
         exit_price = closes[end + 3]
         if s == "BUY":
@@ -65,21 +77,16 @@ def test_gap(closes, min_gap):
                 losses += 1
         else:
             skip += 1
-    print("Gap", min_gap, "WIN:", wins, "LOSE:", losses, "SKIP:", skip)
-    return wins - losses
+    print(name, "WIN:", wins, "LOSE:", losses, "SKIP:", skip)
 
 def main():
     closes = get_candles()
     print(SYMBOL, "Price:", round(closes[-1], 2))
-    best_gap = 0
-    best_score = -999
-    for gap in [0, 0.03, 0.05, 0.08, 0.10, 0.15]:
-        score = test_gap(closes, gap)
-        if score > best_score:
-            best_score = score
-            best_gap = gap
-    print("Best Gap:", best_gap)
-    print("Signal Now:", get_signal(closes, best_gap))
+    print("Normal Signal:", normal_signal(closes))
+    print("Crossover Signal:", crossover_signal(closes))
+    print("--- Last 100, 1hr hold ---")
+    test_mode(closes, "normal", "Normal")
+    test_mode(closes, "cross", "Crossover")
 
 if __name__ == "__main__":
     main()
