@@ -214,7 +214,7 @@ async def run():
                         current["close"] = price
 
         except Exception as e:
-            print("Reconnecting...", e, flush=True)
+                        import traceback; traceback.print_exc()
             await asyncio.sleep(10)
 
 asyncio.run(run())
