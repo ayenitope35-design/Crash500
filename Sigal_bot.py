@@ -5,14 +5,18 @@ from collections import deque
 
 import websockets
 
-SYMBOL = "CRASH 500"
+SYMBOL = "CRASH500"
 APP_ID = 16929
 EXPIRIES = [60, 180, 300]  # test 1, 3 and 5 minutes together
 
 ENDPOINTS = [
     "wss://api.derivws.com/trading/v1/options/ws/public",
 ]
-]
+
+
+    
+
+
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
