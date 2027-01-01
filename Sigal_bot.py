@@ -48,6 +48,7 @@ def check_pending(price):
 ........pending.remove(trade)
 '''
 exec("\n".join(" "*(len(l)-len(l.lstrip(".")))+l.lstrip(".") for l in _c.splitlines()),globals())_c=r'''
+_c=r'''
 def check_signal(entry_price):
 ....global last_signal_candle
 ....if len(candles)<60:
