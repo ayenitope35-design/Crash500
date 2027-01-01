@@ -1,7 +1,6 @@
 import json, urllib.request
 
 SYMBOL = "BTCUSDT"
-HOLD = 16
 
 def get_candles():
     url = "https://data-api.binance.vision/api/v3/klines?symbol=" + SYMBOL + "&interval=15m&limit=500"
@@ -40,33 +39,33 @@ def get_signal(closes):
         return "SELL"
     return "NO SIGNAL"
 
+def test_hold(closes, hold, name):
+    wins = 0
+    losses = 0
+    for step in range(50, 0, -1):
+        end = len(closes) - hold - (step - 1) * 4
+        past = closes[:end]
+        s = get_signal(past)
+        entry = past[-1]
+        exit_price = closes[end + hold - 1]
+        if s == "BUY":
+            if exit_price > entry:
+                wins += 1
+            else:
+                losses += 1
+        elif s == "SELL":
+            if exit_price < entry:
+                wins += 1
+            else:
+                losses += 1
+    print(name, "WIN:", wins, "LOSE:", losses)
+
 def main():
     closes = get_candles()
     print(SYMBOL, "Price:", round(closes[-1], 2))
     print("Signal Now:", get_signal(closes))
-    print("--- 4hr test, last 50 ---")
-    wins = 0
-    losses = 0
-    for step in range(50, 0, -1):
-        end = len(closes) - HOLD - (step - 1) * 4
-        past = closes[:end]
-        s = get_signal(past)
-        entry = past[-1]
-        exit_price = closes[end + HOLD - 1]
-        if s == "BUY":
-            result = "WIN" if exit_price > entry else "LOSE"
-        elif s == "SELL":
-            result = "WIN" if exit_price < entry else "LOSE"
-        else:
-            result = "NO TRADE"
-        if result == "WIN":
-            wins += 1
-        elif result == "LOSE":
-            losses += 1
-        if step <= 10:
-            print(s, round(entry, 2), "->", round(exit_price, 2), result)
-    print("Total WIN:", wins)
-    print("Total LOSE:", losses)
+    test_hold(closes, 2, "30min")
+    test_hold(closes, 8, "2hr")
 
 if __name__ == "__main__":
     main()
