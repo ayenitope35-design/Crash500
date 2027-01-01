@@ -11,7 +11,7 @@ EXPIRIES = [60, 180]  # test 1 and 3 minutes together
 SIGNAL_COOLDOWN = 180  # wait 3 minutes before another signal
 
 ENDPOINTS = [
-    f"wss://ws.derivws.com/websockets/v3?app_id={APP_ID}",
+        f"wss://ws.binaryws.com/websockets/v3?app_id={APP_ID}",
 ]
 
 candles = deque(maxlen=300)       # closed 1-minute candles
