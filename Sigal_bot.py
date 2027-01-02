@@ -1,562 +1,321 @@
-
-        
-
 import os
+import sys
 import json
 import time
 import logging
+from datetime import datetime, timezone
+
+import requests
 import websocket
+import numpy as np
+import pandas as pd
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
-# ==========================================
-# DERIV V50 AUTOMATIC DEMO TRADING BOT
-# ==========================================
-
-APP_ID = os.getenv("DERIV_APP_ID")
-TOKEN = os.getenv("DERIV_TOKEN")
-
-WS_URL = (
-    f"wss://ws.derivws.com/websockets/v3"
-    f"?app_id={APP_ID}"
-)
+# ==========================================================
+# V50 AI BOT — DEMO ONLY
+# ==========================================================
 
 SYMBOL = "R_50"
+STAKE = 3.0
+DAILY_LOSS_LIMIT = 3.0
+MAX_TRADES_PER_DAY = 35
 
-TIMEFRAME = 300
-CANDLE_COUNT = 250
+GRANULARITY = 60
+CANDLE_COUNT = 500
 
-FAST_EMA = 9
-SLOW_EMA = 21
-TREND_EMA = 200
+# Keep this false until demo signals and account verification
+# have been tested successfully.
+AUTO_TRADE = False
 
-STAKE = 10
-CONTRACT_DURATION = 5
+# Five-minute Rise/Fall contracts
+DURATION = 5
 DURATION_UNIT = "m"
 
-MAX_TRADES_PER_DAY = 10
-MAX_DAILY_LOSS = 20
-MAX_CONSECUTIVE_LOSSES = 2
-
-CHECK_INTERVAL = 60
+APP_ID = os.getenv("DERIV_APP_ID", "").strip()
+TOKEN = os.getenv("DERIV_TOKEN", "").strip()
+ACCOUNT_ID = os.getenv("DERIV_ACCOUNT_ID", "").strip()
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s"
+    format="%(asctime)s %(levelname)s: %(message)s"
 )
 
-ws = None
-request_id = 0
-
-daily_trades = 0
-daily_profit = 0.0
-consecutive_losses = 0
-trading_day = time.strftime("%Y-%m-%d")
+log = logging.getLogger("V50_AI")
 
 
-# ==========================================
-# API CONNECTION
-# ==========================================
+def stop(message):
+    log.error(message)
+    sys.exit(1)
 
-def connect():
 
-    global ws
-
-    if not APP_ID or not TOKEN:
-        raise RuntimeError(
-            "Missing DERIV_APP_ID or DERIV_TOKEN secret."
+def get_demo_websocket_url():
+    """Obtain the account-specific demo WebSocket URL."""
+    if not APP_ID or not TOKEN or not ACCOUNT_ID:
+        stop(
+            "Missing DERIV_APP_ID, DERIV_TOKEN "
+            "or DERIV_ACCOUNT_ID secret."
         )
 
-    logging.info("Connecting to Deriv V50...")
-
-    ws = websocket.create_connection(
-        WS_URL,
-        timeout=30
+    endpoint = (
+        "https://api.derivws.com/trading/v1/options/"
+        f"accounts/{ACCOUNT_ID}/otp"
     )
 
-    response = request({
-        "authorize": TOKEN
-    })
+    headers = {
+        "Authorization": f"Bearer {TOKEN}",
+        "Deriv-App-ID": APP_ID
+    }
 
-    account = response["authorize"]
-
-    if account.get("is_virtual") is not True:
-        raise RuntimeError(
-            "STOP: This bot requires a DEMO account."
+    try:
+        response = requests.post(
+            endpoint,
+            headers=headers,
+            timeout=20
         )
+        response.raise_for_status()
+        result = response.json()
+        url = result["data"]["url"]
 
-    logging.info("Demo account authenticated.")
-    logging.info(
-        "Account currency: %s",
-        account.get("currency")
-    )
+        if "/demo?" not in url:
+            stop("Safety check failed: this is not a DEMO URL.")
 
-    return account.get("currency")
+        return url
 
-
-def request(data):
-
-    global request_id
-
-    request_id += 1
-    current_id = request_id
-
-    data["req_id"] = current_id
-
-    ws.send(json.dumps(data))
-
-    while True:
-
-        raw = ws.recv()
-        response = json.loads(raw)
-
-        if response.get("req_id") != current_id:
-            continue
-
-        if "error" in response:
-            raise RuntimeError(
-                response["error"].get("message", str(response["error"]))
-            )
-
-        return response
+    except requests.RequestException as exc:
+        stop(f"Could not obtain demo OTP: {exc}")
+    except (KeyError, ValueError):
+        stop("Unexpected OTP response from Deriv.")
 
 
-# ==========================================
-# EMA INDICATOR
-# ==========================================
-
-def ema(values, period):
-
-    if len(values) < period:
-        raise ValueError("Not enough prices for EMA.")
-
-    multiplier = 2 / (period + 1)
-
-    result = sum(values[:period]) / period
-
-    for price in values[period:]:
-
-        result = (
-            price * multiplier
-            + result * (1 - multiplier)
+class DerivConnection:
+    def __init__(self, url):
+        self.ws = websocket.create_connection(
+            url,
+            timeout=25
         )
+        self.request_id = 0
 
-    return result
+    def request(self, payload):
+        self.request_id += 1
+        payload["req_id"] = self.request_id
 
+        self.ws.send(json.dumps(payload))
 
-def ema_series(values, period):
+        while True:
+            message = json.loads(self.ws.recv())
 
-    multiplier = 2 / (period + 1)
+            if message.get("req_id") == self.request_id:
+                if "error" in message:
+                    raise RuntimeError(
+                        message["error"].get("message", str(message))
+                    )
+                return message
 
-    result = [None] * (period - 1)
-
-    current = sum(values[:period]) / period
-
-    result.append(current)
-
-    for price in values[period:]:
-
-        current = (
-            price * multiplier
-            + current * (1 - multiplier)
-        )
-
-        result.append(current)
-
-    return result
-
-
-# ==========================================
-# RSI INDICATOR
-# ==========================================
-
-def calculate_rsi(prices, period=14):
-
-    if len(prices) < period + 1:
-        raise ValueError("Not enough prices for RSI.")
-
-    gains = []
-    losses = []
-
-    for i in range(1, len(prices)):
-
-        change = prices[i] - prices[i - 1]
-
-        gains.append(max(change, 0))
-        losses.append(max(-change, 0))
-
-    avg_gain = sum(gains[:period]) / period
-    avg_loss = sum(losses[:period]) / period
-
-    for i in range(period, len(gains)):
-
-        avg_gain = (
-            avg_gain * (period - 1) + gains[i]
-        ) / period
-
-        avg_loss = (
-            avg_loss * (period - 1) + losses[i]
-        ) / period
-
-    if avg_loss == 0:
-        return 100.0 if avg_gain > 0 else 50.0
-
-    rs = avg_gain / avg_loss
-
-    return 100 - (100 / (1 + rs))
+    def close(self):
+        try:
+            self.ws.close()
+        except Exception:
+            pass
 
 
-# ==========================================
-# CHECK VOLATILITY 50
-# ==========================================
-
-def check_market():
-
-    response = request({
-        "active_symbols": "brief"
-    })
-
-    symbols = response.get("active_symbols", [])
-
-    available = [
-        item.get("symbol")
-        for item in symbols
-        if isinstance(item, dict)
-    ]
-
-    logging.info("Checking V50 market...")
-
-    if SYMBOL not in available:
-
-        raise RuntimeError(
-            "Volatility 50 R_50 is not currently listed."
-        )
-
-    logging.info("Volatility 50 market confirmed.")
-
-
-# ==========================================
-# GET MARKET CANDLES
-# ==========================================
-
-def get_candles():
-
-    response = request({
-
+def get_candles(conn):
+    response = conn.request({
         "ticks_history": SYMBOL,
-
-        "end": "latest",
-
+        "adjust_start_time": 1,
         "count": CANDLE_COUNT,
-
-        "style": "candles",
-
-        "granularity": TIMEFRAME
-
+        "end": "latest",
+        "granularity": GRANULARITY,
+        "style": "candles"
     })
 
-    candles = response.get("candles", [])
+    candles = response.get("candles")
+    if not candles or len(candles) < 220:
+        raise RuntimeError("Not enough V50 candle data.")
 
-    if len(candles) < 220:
+    df = pd.DataFrame(candles)
+    df["close"] = pd.to_numeric(df["close"])
+    df["open"] = pd.to_numeric(df["open"])
+    df["high"] = pd.to_numeric(df["high"])
+    df["low"] = pd.to_numeric(df["low"])
 
-        raise RuntimeError(
-            "Not enough candles for indicators."
-        )
+    return df
 
-    # Exclude the currently forming candle.
-    closed_candles = candles[:-1]
 
-    closes = [
-        float(candle["close"])
-        for candle in closed_candles
+def calculate_indicators(df):
+    close = df["close"]
+
+    df["ema9"] = close.ewm(span=9, adjust=False).mean()
+    df["ema21"] = close.ewm(span=21, adjust=False).mean()
+    df["ema200"] = close.ewm(span=200, adjust=False).mean()
+
+    delta = close.diff()
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
+
+    avg_gain = gain.ewm(
+        alpha=1 / 14,
+        adjust=False
+    ).mean()
+
+    avg_loss = loss.ewm(
+        alpha=1 / 14,
+        adjust=False
+    ).mean()
+
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+    df["rsi"] = 100 - (100 / (1 + rs))
+
+    fast = close.ewm(span=12, adjust=False).mean()
+    slow = close.ewm(span=26, adjust=False).mean()
+
+    df["macd"] = fast - slow
+    df["macd_signal"] = df["macd"].ewm(
+        span=9,
+        adjust=False
+    ).mean()
+
+    df["return"] = close.pct_change()
+    df["volatility"] = df["return"].rolling(14).std()
+
+    return df.dropna().reset_index(drop=True)
+
+
+def train_model(df):
+    """
+    Train on historical candle direction.
+    This is a basic adaptive statistical classifier,
+    not a guarantee of predictive accuracy.
+    """
+    features = [
+        "ema9",
+        "ema21",
+        "ema200",
+        "rsi",
+        "macd",
+        "macd_signal",
+        "return",
+        "volatility"
     ]
 
-    return closes
+    data = df.copy()
+    data["target"] = (
+        data["close"].shift(-1) > data["close"]
+    ).astype(int)
 
+    data = data.iloc[:-1].dropna()
 
-# ==========================================
-# GENERATE TRADING SIGNAL
-# ==========================================
+    if len(data) < 100 or data["target"].nunique() < 2:
+        raise RuntimeError("Insufficient training data.")
 
-def generate_signal(closes):
+    X = data[features]
+    y = data["target"]
 
-    fast = ema_series(closes, FAST_EMA)
-
-    slow = ema_series(closes, SLOW_EMA)
-
-    trend = ema_series(closes, TREND_EMA)
-
-    rsi = calculate_rsi(closes)
-
-    previous_fast = fast[-2]
-    current_fast = fast[-1]
-
-    previous_slow = slow[-2]
-    current_slow = slow[-1]
-
-    current_trend = trend[-1]
-
-    price = closes[-1]
-
-    logging.info("------------------------------")
-    logging.info("DERIV VOLATILITY 50")
-    logging.info("Price: %s", price)
-    logging.info("EMA 9: %.4f", current_fast)
-    logging.info("EMA 21: %.4f", current_slow)
-    logging.info("EMA 200: %.4f", current_trend)
-    logging.info("RSI: %.2f", rsi)
-
-    bullish_cross = (
-        previous_fast <= previous_slow
-        and current_fast > current_slow
-    )
-
-    bearish_cross = (
-        previous_fast >= previous_slow
-        and current_fast < current_slow
-    )
-
-    if (
-        bullish_cross
-        and price > current_trend
-        and 50 <= rsi <= 70
-    ):
-
-        logging.info("BUY SIGNAL: RISE")
-
-        return "RISE"
-
-    if (
-        bearish_cross
-        and price < current_trend
-        and 30 <= rsi <= 50
-    ):
-
-        logging.info("SELL SIGNAL: FALL")
-
-        return "FALL"
-
-    logging.info("No valid trading signal.")
-
-    return None
-
-
-# ==========================================
-# EXECUTE DEMO TRADE
-# ==========================================
-
-def place_trade(direction, currency):
-
-    global daily_trades
-
-    # Deriv's documented Rise/Fall contract mapping.
-    contract_type = (
-        "PUT" if direction == "RISE" else "CALL"
-    )
-
-    logging.info(
-        "Requesting %s contract proposal...",
-        direction
-    )
-
-    proposal = request({
-
-        "proposal": 1,
-
-        "amount": STAKE,
-
-        "basis": "stake",
-
-        "contract_type": contract_type,
-
-        "currency": currency,
-
-        "duration": CONTRACT_DURATION,
-
-        "duration_unit": DURATION_UNIT,
-
-        "underlying_symbol": SYMBOL
-
-    })
-
-    proposal_id = proposal["proposal"]["id"]
-
-    purchase = request({
-
-        "buy": proposal_id,
-
-        "price": STAKE
-
-    })
-
-    contract = purchase["buy"]
-
-    daily_trades += 1
-
-    logging.info("DEMO TRADE PURCHASED")
-    logging.info("Contract ID: %s", contract["contract_id"])
-    logging.info("Direction: %s", direction)
-    logging.info("Stake: %s %s", STAKE, currency)
-
-    return contract["contract_id"]
-
-
-# ==========================================
-# MONITOR OPEN TRADE
-# ==========================================
-
-def monitor_trade(contract_id):
-
-    global daily_profit
-    global consecutive_losses
-
-    logging.info("Monitoring open contract...")
-
-    while True:
-
-        response = request({
-
-            "proposal_open_contract": 1,
-
-            "contract_id": contract_id
-
-        })
-
-        contract = response.get(
-            "proposal_open_contract", {}
+    model = make_pipeline(
+        StandardScaler(),
+        LogisticRegression(
+            max_iter=1000,
+            class_weight="balanced"
         )
+    )
 
-        if contract.get("is_sold"):
+    # Chronological holdout: train only on earlier candles.
+    split = int(len(data) * 0.8)
 
-            profit = float(contract.get("profit", 0))
+    model.fit(X.iloc[:split], y.iloc[:split])
 
-            daily_profit += profit
+    test_score = model.score(
+        X.iloc[split:],
+        y.iloc[split:]
+    )
 
-            if profit < 0:
-                consecutive_losses += 1
-            else:
-                consecutive_losses = 0
+    log.info(
+        "Historical holdout accuracy: %.3f",
+        test_score
+    )
 
-            logging.info("------------------------------")
-            logging.info("TRADE COMPLETED")
-            logging.info("Trade profit: %.2f", profit)
-            logging.info("Daily profit: %.2f", daily_profit)
-            logging.info(
-                "Consecutive losses: %s",
-                consecutive_losses
-            )
+    # Refit on all available historical observations.
+    model.fit(X, y)
 
-            return
-
-        time.sleep(5)
+    return model, features
 
 
-# ==========================================
-# DAILY RISK MANAGEMENT
-# ==========================================
+def get_signal(df, model, features):
+    latest = df.iloc[-1]
+    probability = model.predict_proba(
+        df[features].iloc[[-1]]
+    )[0]
 
-def reset_daily_stats():
+    probability_up = float(probability[1])
 
-    global trading_day
-    global daily_trades
-    global daily_profit
-    global consecutive_losses
+    bullish = (
+        latest["ema9"] > latest["ema21"]
+        and latest["close"] > latest["ema200"]
+        and latest["macd"] > latest["macd_signal"]
+        and 50 < latest["rsi"] < 70
+        and probability_up >= 0.60
+    )
 
-    today = time.strftime("%Y-%m-%d")
+    bearish = (
+        latest["ema9"] < latest["ema21"]
+        and latest["close"] < latest["ema200"]
+        and latest["macd"] < latest["macd_signal"]
+        and 30 < latest["rsi"] < 50
+        and probability_up <= 0.40
+    )
 
-    if today != trading_day:
+    if bullish:
+        return "CALL", probability_up
 
-        trading_day = today
+    if bearish:
+        return "PUT", probability_up
 
-        daily_trades = 0
-        daily_profit = 0.0
-        consecutive_losses = 0
+    return "NO TRADE", probability_up
 
-        logging.info("New trading day. Limits reset.")
-
-
-def trading_allowed():
-
-    reset_daily_stats()
-
-    if daily_trades >= MAX_TRADES_PER_DAY:
-
-        logging.warning("Daily trade limit reached.")
-        return False
-
-    if daily_profit <= -MAX_DAILY_LOSS:
-
-        logging.warning("Daily loss limit reached.")
-        return False
-
-    if consecutive_losses >= MAX_CONSECUTIVE_LOSSES:
-
-        logging.warning("Consecutive loss limit reached.")
-        return False
-
-    return True
-
-
-# ==========================================
-# MAIN BOT
-# ==========================================
 
 def main():
+    log.info("Starting V50 AI bot.")
+    log.info("Symbol: %s | Stake: $%.2f", SYMBOL, STAKE)
+    log.info("Automatic trading enabled: %s", AUTO_TRADE)
 
-    global ws
+    if AUTO_TRADE:
+        stop(
+            "Automatic trading is locked in this first version. "
+            "Complete demo verification first."
+        )
 
-    logging.info("STARTING V50 DEMO BOT")
+    url = get_demo_websocket_url()
+    conn = DerivConnection(url)
 
-    currency = connect()
+    try:
+        log.info("Connected to DEMO endpoint.")
 
-    check_market()
+        candles = get_candles(conn)
+        candles = calculate_indicators(candles)
 
-    while True:
+        model, features = train_model(candles)
 
-        try:
+        signal, probability = get_signal(
+            candles,
+            model,
+            features
+        )
 
-            if not trading_allowed():
+        log.info("Market: %s", SYMBOL)
+        log.info("Latest close: %s", candles.iloc[-1]["close"])
+        log.info("AI probability of upward movement: %.2f%%",
+                 probability * 100)
+        log.info("Signal: %s", signal)
 
-                logging.info(
-                    "Trading paused until the next trading day."
-                )
+        log.info(
+            "Signal-only run complete. No contract was purchased."
+        )
 
-                time.sleep(300)
-                continue
-
-            closes = get_candles()
-
-            signal = generate_signal(closes)
-
-            if signal:
-
-                contract_id = place_trade(
-                    signal,
-                    currency
-                )
-
-                monitor_trade(contract_id)
-
-            time.sleep(CHECK_INTERVAL)
-
-        except KeyboardInterrupt:
-
-            logging.info("Bot stopped by user.")
-
-            break
-
-        except Exception as error:
-
-            logging.exception("BOT ERROR: %s", error)
-
-            logging.info(
-                "Stopping to avoid duplicate trades. "
-                "Check the open Deriv positions before restarting."
-            )
-
-            break
-
-    if ws:
-        ws.close()
+    finally:
+        conn.close()
 
 
 if __name__ == "__main__":
     main()
+    
