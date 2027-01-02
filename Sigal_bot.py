@@ -1,3 +1,4 @@
+
 import json, urllib.request
 
 COINS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"]
@@ -37,27 +38,27 @@ def score(closes):
     if separation < 0.05: s *= 0.5
     return round(s)
 
-def backtest(closes, min_score, hold=4):
+def backtest_reverse(closes, min_score, hold=4):
     wins = losses = skip = 0
     for step in range(150, 0, -1):
         end = len(closes) - hold - (step - 1) * hold
         past = closes[:end]
         s = score(past)
         entry, exit_price = past[-1], closes[end + hold - 1]
-        if s >= min_score:
-            wins += exit_price > entry
-            losses += exit_price <= entry
-        elif s <= -min_score:
+        if s >= min_score:  # bot say BUY, we SELL opposite
             wins += exit_price < entry
             losses += exit_price >= entry
+        elif s <= -min_score:  # bot say SELL, we BUY opposite
+            wins += exit_price > entry
+            losses += exit_price <= entry
         else:
             skip += 1
     total = wins + losses
     rate = round(wins / total * 100) if total else 0
-    print(f"  score {min_score}: WIN {wins} LOSE {losses} SKIP {skip} = {rate}%")
+    print(f"  reverse {min_score}: WIN {wins} LOSE {losses} SKIP {skip} = {rate}%")
 
 for coin in COINS:
     closes = get_candles(coin, "15m")
     print(coin, "now score", score(closes))
-    for min_score in [50, 60, 70]:
-        backtest(closes, min_score)
+    for min_score in [50, 60, 70, 80]:
+        backtest_reverse(closes, min_score)
