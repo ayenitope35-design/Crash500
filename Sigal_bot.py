@@ -17,19 +17,22 @@ def rsi(values, period=14):
     if losses == 0: return 100
     return 100 - (100 / (1 + gains / losses))
 
+
 def signal(name, c):
     price, r = c[-1], rsi(c)
     last = c[-20:]; mid = statistics.mean(last); sd = statistics.pstdev(last)
+    if name == "RSI30+Boll2":
+        if r < 30 and price < mid - 2*sd: return "BUY"
+        if r > 70 and price > mid + 2*sd: return "SELL"
+        return None
     if name.startswith("Bollinger"):
         k = float(name.split()[1])
         return "BUY" if price < mid - k*sd else "SELL" if price > mid + k*sd else None
     if name.startswith("RSI"):
         low = int(name.split()[1]); high = 100 - low
         return "BUY" if r < low else "SELL" if r > high else None
-    if name == "RSI30+Boll2":
-        if r < 30 and price < mid - 2*sd: return "BUY"
-        if r > 70 and price > mid + 2*sd: return "SELL"
     return None
+
 
 NAMES = ["Bollinger 1.5","Bollinger 2","Bollinger 2.5","RSI 25","RSI 30","RSI 35","RSI30+Boll2"]
 
