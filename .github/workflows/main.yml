@@ -5,5 +5,4 @@ jobs:
   runs-on: ubuntu-latest
   steps:
    - uses: actions/checkout@v4
-   - run: ls -la
-   - run: python3 sigal_bot.py
+   - run: python3 Sigal_bot.py
