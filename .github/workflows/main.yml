@@ -1,4 +1,4 @@
-name: V50 AI Demo Bot
+name: Signal Bot
 
 on:
   workflow_dispatch:
@@ -15,8 +15,5 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: List files
-        run: find . -type f -not -path "./.git/*"
-
       - name: Run bot
-        run: python v50_ai_bot.py
+        run: python signal_bot.py
