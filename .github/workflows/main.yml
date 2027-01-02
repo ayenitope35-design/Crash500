@@ -15,5 +15,8 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: List files
+        run: find . -type f -not -path "./.git/*"
+
       - name: Run bot
         run: python signal_bot.py
