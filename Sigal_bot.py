@@ -1,7 +1,9 @@
-import json, urllib.request
+import json, urllib.request, statistics
 
-def get_candles(symbol, interval):
-    url = f"https://data-api.binance.vision/api/v3/klines?symbol={symbol}&interval={interval}&limit=1000"
+COINS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"]
+
+def get_candles(symbol):
+    url = f"https://data-api.binance.vision/api/v3/klines?symbol={symbol}&interval=15m&limit=1000"
     data = json.loads(urllib.request.urlopen(url, timeout=20).read().decode())
     return [float(x[4]) for x in data]
 
@@ -21,39 +23,42 @@ def rsi(values, period=14):
     if losses == 0: return 100
     return 100 - (100 / (1 + gains / losses))
 
-def score(closes):
-    price = closes[-1]
-    e9, e21, e50, r = ema(closes,9), ema(closes,21), ema(closes,50), rsi(closes)
-    momentum = (price - closes[-10]) / closes[-10] * 100
-    separation = abs(e9 - e21) / price * 100
-    s = 0
-    s += 25 if e9 > e21 else -25
-    s += 20 if e21 > e50 else -20
-    s += 15 if price > e50 else -15
-    s += max(-20, min(20, (r - 50) * 0.8))
-    s += max(-20, min(20, momentum * 10))
-    if separation < 0.05: s *= 0.5
-    return round(s)
+def strategy(name, c):
+    price, r = c[-1], rsi(c)
+    if name == "RSI30 reverse":
+        return "BUY" if r < 30 else "SELL" if r > 70 else None
+    if name == "RSI20 reverse":
+        return "BUY" if r < 20 else "SELL" if r > 80 else None
+    if name == "Bollinger reverse":
+        last = c[-20:]; mid = statistics.mean(last); sd = statistics.pstdev(last)
+        return "BUY" if price < mid - 2*sd else "SELL" if price > mid + 2*sd else None
+    if name == "EMA follow":
+        return "BUY" if ema(c,9) > ema(c,21) else "SELL"
+    if name == "Big candle reverse":
+        change = (price - c[-2]) / c[-2] * 100
+        return "SELL" if change > 0.3 else "BUY" if change < -0.3 else None
+    if name == "Big candle follow":
+        change = (price - c[-2]) / c[-2] * 100
+        return "BUY" if change > 0.3 else "SELL" if change < -0.3 else None
 
-def test(closes, min_score, hold):
-    wins = losses = skip = 0
-    steps = min(200, (len(closes) - 100) // hold)
-    for step in range(steps, 0, -1):
-        end = len(closes) - hold - (step - 1) * hold
-        past = closes[:end]
-        s, entry, exit_price = score(past), past[-1], closes[end + hold - 1]
-        if s >= min_score:
-            wins += exit_price < entry; losses += exit_price >= entry
-        elif s <= -min_score:
-            wins += exit_price > entry; losses += exit_price <= entry
-        else:
-            skip += 1
-    total = wins + losses
-    rate = round(wins / total * 100) if total else 0
-    print(f"  reverse {min_score} hold {hold}: WIN {wins} LOSE {losses} SKIP {skip} = {rate}%")
+NAMES = ["RSI30 reverse","RSI20 reverse","Bollinger reverse","EMA follow","Big candle reverse","Big candle follow"]
 
-for tf in ["5m", "15m", "1h"]:
-    closes = get_candles("BTCUSDT", tf)
-    print("BTC", tf, "now score", score(closes))
-    for hold in [1, 2, 4, 8]:
-        test(closes, 70, hold)
+for coin in COINS:
+    closes = get_candles(coin)
+    print(coin, "RSI", round(rsi(closes),1))
+    for name in NAMES:
+        wins = losses = skip = 0
+        hold = 4
+        for step in range(200, 0, -1):
+            end = len(closes) - hold - (step - 1) * hold
+            past = closes[:end]
+            s, entry, exit_price = strategy(name, past), past[-1], closes[end + hold - 1]
+            if s == "BUY":
+                wins += exit_price > entry; losses += exit_price <= entry
+            elif s == "SELL":
+                wins += exit_price < entry; losses += exit_price >= entry
+            else:
+                skip += 1
+        total = wins + losses
+        rate = round(wins / total * 100) if total else 0
+        print(f"  {name}: WIN {wins} LOSE {losses} SKIP {skip} = {rate}%")
