@@ -37,7 +37,7 @@ def score(closes):
     else: s -= 15
     s += max(-20, min(20, (r - 50) * 0.8))
     s += max(-20, min(20, momentum * 10))
-    if separation < 0.05: s *= 0.5  # ranging market, reduce confidence
+    if separation < 0.05: s *= 0.5
     return round(s)
 
 def signal(closes15, closes1h, min_score):
@@ -53,4 +53,3 @@ for coin in COINS:
     sig, total = signal(c15, c1h, 50)
     print(coin, "price", round(c15[-1],4), "score", total, sig)
     print("  15m score", score(c15), "| 1h score", score(c1h), "| RSI", round(rsi(c15),1))
-    
