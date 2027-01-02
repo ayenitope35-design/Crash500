@@ -1,34 +1,21 @@
 
+
 name: V50 AI Demo Bot
 
 on:
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
-  run-v50:
+  run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-
     steps:
-      - name: Checkout repository
+      - name: Checkout repo
         uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Run V50 AI bot
-        env:
-          DERIV_APP_ID: ${{ secrets.DERIV_APP_ID }}
-          DERIV_TOKEN: ${{ secrets.DERIV_TOKEN }}
-          DERIV_ACCOUNT_ID: ${{ secrets.DERIV_ACCOUNT_ID }}
-        run: python -u v50_ai_bot.py
-        
+      - name: Run bot
+        run: python v50_ai_bot.py
