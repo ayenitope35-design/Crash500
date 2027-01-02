@@ -1,19 +1,16 @@
 
-name: Crash500 Demo Trading Bot
+name: V50 AI Demo Bot
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
 
 permissions:
   contents: read
 
 jobs:
-  run-bot:
+  run-v50:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 5
 
     steps:
       - name: Checkout repository
@@ -22,15 +19,16 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
+          cache: pip
 
       - name: Install dependencies
-        run: |
-          pip install requests websocket-client websockets
+        run: pip install -r requirements.txt
 
-      - name: Run Crash500 bot
+      - name: Run V50 AI bot
         env:
           DERIV_APP_ID: ${{ secrets.DERIV_APP_ID }}
-          DERIV_API_TOKEN: ${{ secrets.DERIV_TOKEN }}
-        run: python -u Sigal_bot.py
+          DERIV_TOKEN: ${{ secrets.DERIV_TOKEN }}
+          DERIV_ACCOUNT_ID: ${{ secrets.DERIV_ACCOUNT_ID }}
+        run: python -u v50_ai_bot.py
         
